@@ -44,7 +44,6 @@ data class DsColors(
     val success: Color,
     val warning: Color,
     val divider: Color,
-    val scrim: Color,
 )
 
 val LightDsColors = DsColors(
@@ -71,7 +70,6 @@ val LightDsColors = DsColors(
     success = Color(0xFF16A34A),
     warning = Color(0xFFDD8629),
     divider = Color(0x140F1115),
-    scrim = Color(0x66000000),
 )
 
 val DarkDsColors = DsColors(
@@ -98,7 +96,6 @@ val DarkDsColors = DsColors(
     success = Color(0xFF4ED17E),
     warning = Color(0xFFF7AD31),
     divider = Color(0x1FFFFFFF),
-    scrim = Color(0x99000000),
 )
 
 val LocalDsColors = staticCompositionLocalOf { LightDsColors }

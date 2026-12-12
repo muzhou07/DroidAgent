@@ -1,6 +1,5 @@
 package com.muzhou.droidagent.agent.shell
 
-import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -47,8 +46,9 @@ data class ShellJobEvent(
  * 通过 job_list 查看状态，通过 job_kill 终止进程树。
  */
 class ShellJobManager(
-    context: Context,
+    cacheDir: File,
     private val scope: CoroutineScope,
+    private val killProcess: (Long) -> Unit,
 ) {
     private class JobEntry(
         val id: String,
@@ -69,7 +69,7 @@ class ShellJobManager(
         var coroutine: kotlinx.coroutines.Job? = null
     }
 
-    private val dir = File(context.cacheDir, "shell-jobs").apply { mkdirs() }
+    private val dir = File(cacheDir, "shell-jobs").apply { mkdirs() }
     private val lock = Any()
     private val jobs = LinkedHashMap<String, JobEntry>()
 
@@ -160,7 +160,7 @@ class ShellJobManager(
         } ?: return null
         val pid = runCatching { job.pidFile.readText().trim().toLongOrNull() }.getOrNull()
         if (pid != null && pid > 0) {
-            killProcessTree(pid)
+            killProcessTree(pid, killProcess)
         }
         job.coroutine?.cancel()
         synchronized(lock) {

@@ -13,7 +13,7 @@ DroidAgent is an open-source AI agent that runs natively on Android. It is built
 - **Author**: [muzhou07](https://github.com/muzhou07)
 - **Repository**: [muzhou07/DroidAgent](https://github.com/muzhou07/DroidAgent)
 - **Package**: `com.muzhou.droidagent`
-- **Version**: `1.3.1`
+- **Version**: `1.4.0`
 - **Requirements**: Android 8.0 (API 26) and above
 - **License**: MIT
 
@@ -37,6 +37,14 @@ UI and interaction are inspired by DeepSeek's [chat-demo](https://github.com/dee
 | --- | --- |
 | ![Language](docs/screenshots/language.png) | ![Agent settings](docs/screenshots/agent.png) |
 
+| First launch | Model setup |
+| --- | --- |
+| ![Onboarding](docs/screenshots/onboarding.png) | ![Model setup](docs/screenshots/onboarding-model.png) |
+
+| Termux setup (optional) | Ready to use |
+| --- | --- |
+| ![Termux setup](docs/screenshots/onboarding-termux.png) | ![Ready](docs/screenshots/onboarding-done.png) |
+
 Screenshots are illustrative; layout and version details may vary by device and build.
 
 ## Features
@@ -51,6 +59,7 @@ Screenshots are illustrative; layout and version details may vary by device and 
 - Regenerate, stop, and copy answers.
 - Reasoning effort None / Low / High / Max (default High), switchable in settings and the composer, sent as `reasoning_effort`.
 - Model switcher in the composer: pick from enabled providers and their models; the choice applies when you tap Done.
+- First launch opens a short setup covering provider and model selection, optional Termux configuration (install status, RUN_COMMAND permission, copyable setup commands), the default permission mode, and a final summary page before entering the chat. It can be skipped and never blocks the chat; existing installs with a configured provider skip it automatically.
 - Multiple providers and models: each provider stores a name, base URL, API key, and any number of models. Provider names must be unique (defaults derive from the host, e.g. Deepseek); the base URL is completed with `https://` when missing a scheme, and HTTPS failures fall back to HTTP. Model lists are fetched from `GET /models` (refresh to re-fetch) and can also be added by hand. Several providers may be enabled; the picker only lists enabled providers with models, and the status dot shows green (connected), red (failed), or gray (disabled). The last enabled provider can be turned off; no available model is shown explicitly instead of reusing a stale one. Existing single-provider settings migrate automatically.
 - Plan / Action modes: Plan only analyzes, reads, searches, and plans — write and shell tools are not registered at runtime; Action runs the full task. The switch sits left of the reasoning control and also in Settings → Agent settings.
 - Reasoning output is collapsed by default; the current turn expands automatically, and multiple reasoning blocks can be expanded at the same time.
@@ -58,7 +67,7 @@ Screenshots are illustrative; layout and version details may vary by device and 
 - Requests time out after 12 minutes of inactivity so long tasks cannot hang forever.
 - Per-turn token usage and latency; the composer footer shows rounds, steps, tok/s, cache hit, and context usage.
 - Attachments support images (data URL) and text/code files.
-- Web search prefers Tavily, falling back to Bing / DuckDuckGo; fetching retries, follows redirects, detects encoding, and extracts the main content.
+- Web search prefers Tavily, falling back to Bing / DuckDuckGo. The model extracts keywords from the conversation and composes short queries itself (paragraph-length queries are rejected), results are deduplicated and ranked by keyword overlap, and snippets are capped so pages of text do not flood the context; fetching retries, follows redirects, detects encoding, and extracts the main content.
 - Markdown rendering with headings, lists, quotes, tables, links, inline code, and syntax highlighting.
 - Context is summarized automatically near the window limit, keeping recent messages.
 - Long sessions use SQLite WAL, transactional writes, and background row building; cold start does not scan every session.
@@ -141,19 +150,23 @@ Settings → Agent → Tool management toggles each built-in tool and every tool
 ```
 app/                     Android UI and app layer
   ui/chat                Chat, composer, approval sheet, tool cards
+  ui/onboarding          First-run setup: provider, model, Termux, permissions, done
   ui/markdown            Markdown rendering and syntax highlighting
-  ui/settings            Settings home and sub-pages
+  ui/settings            Settings home, routing, and feature sub-pages
   ui/files, ui/terminal  File manager, editor, terminal
   ui/drawer              Session tree in the drawer
   ui/workspace           Workspace picker and creation
   data                   Settings, crypto, SQLite session store, AgentRunner
+  data/workspace         Android SAF file system and workspace factory
+  data/shell             Built-in / Termux shell implementations
 
-agent/                   Android library, reusable on its own
+agent/                   Kotlin/JVM library with no Android dependencies
   llm                    OpenAI-compatible client (SSE, tool calls, reasoning)
   agent                  Agent loop, prompts, context compaction, token estimation
+  history                History sanitizer shared by the loop and the UI
   tool                   Tool interface and built-in tools
-  workspace              VFS abstraction: local file system / SAF
-  shell                  Built-in shell / Termux
+  workspace              VFS interface and local file system
+  shell                  Shell interface, process-tree helper, background jobs
   mcp                    Streamable HTTP client and manager
   web                    Search and page fetching
 ```
@@ -215,7 +228,7 @@ wsl -e bash -lc 'export JAVA_HOME=/path/to/jdk17; \
 ### Tests
 
 ```bash
-./gradlew :agent:testDebugUnitTest :app:testDebugUnitTest
+./gradlew :agent:test :app:testDebugUnitTest
 ```
 
 Current coverage:
@@ -276,7 +289,7 @@ It connects on save, and tools appear as `mcp_<tool>` (for example `mcp_filesyst
 
 - [AGENTS.md](AGENTS.md): development guide, code structure, constraints, release process.
 - [SECURITY.md](SECURITY.md): security policy, vulnerability reporting, known risks.
-- [docs/RELEASE_NOTES_v1.3.1.md](docs/RELEASE_NOTES_v1.3.1.md): v1.3.1 release notes.
+- [docs/RELEASE_NOTES_v1.4.0.md](docs/RELEASE_NOTES_v1.4.0.md): v1.4.0 release notes.
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): third-party licenses.
 
 ## Upstream and credits

@@ -136,6 +136,31 @@ private fun upgradeProviderName(provider: ModelProvider): ModelProvider {
     }
 }
 
+/**
+ * 旧版本单提供商配置的迁移逻辑。
+ * 只有旧版本确实写入过 `base_url` 时才生成提供商；全新安装保持 providers 为空，
+ * 这样首次启动引导才能正确判断“尚未配置”。
+ */
+internal fun migrateProviders(
+    stored: List<ModelProvider>,
+    storedBaseUrl: String?,
+    legacyApiKey: String,
+    legacyModel: String,
+    providersCleared: Boolean,
+): List<ModelProvider> {
+    if (stored.isNotEmpty()) return stored
+    if (providersCleared || storedBaseUrl.isNullOrBlank()) return emptyList()
+    return listOf(
+        ModelProvider(
+            id = "default",
+            name = providerLabelFromUrl(storedBaseUrl),
+            baseUrl = storedBaseUrl,
+            apiKey = legacyApiKey,
+            models = listOf(legacyModel).filter { it.isNotBlank() },
+        ),
+    )
+}
+
 data class AppSettings(
     val baseUrl: String = "https://api.deepseek.com/v1",
     val apiKey: String = "",
@@ -159,6 +184,7 @@ data class AppSettings(
     val extraHeaders: Map<String, String> = emptyMap(),
     val disabledTools: Set<String> = emptySet(),
     val toolHintDismissed: Boolean = false,
+    val onboardingDone: Boolean = false,
 ) {
     fun toAgentSettings(context: Context): AgentSettings = AgentSettings(
         baseUrl = activeBaseUrl(),
@@ -211,11 +237,15 @@ class SettingsRepository(
         val extraHeaders = stringPreferencesKey("extra_headers")
         val disabledTools = stringSetPreferencesKey("disabled_tools")
         val toolHintDismissed = booleanPreferencesKey("tool_hint_dismissed")
+        val onboardingDone = booleanPreferencesKey("onboarding_done")
         val lastWorkspaceId = stringPreferencesKey("last_workspace_id")
     }
 
     val settings: StateFlow<AppSettings> = context.settingsDataStore.data.map { prefs ->
-        val legacyBaseUrl = prefs[Keys.baseUrl] ?: "https://api.deepseek.com/v1"
+        // 只有旧版本实际写入过 base_url 才迁移为提供商；全新安装不应凭空生成 DeepSeek 提供商，
+        // 否则首次启动引导会被误判为“已配置”。
+        val storedBaseUrl = prefs[Keys.baseUrl]
+        val legacyBaseUrl = storedBaseUrl ?: "https://api.deepseek.com/v1"
         val legacyApiKey = SecretCrypto.decrypt(prefs[Keys.apiKey].orEmpty())
         val legacyModel = prefs[Keys.model] ?: "deepseek-flash"
         val stored = run {
@@ -232,21 +262,13 @@ class SettingsRepository(
                     if (candidate == provider.name) provider else provider.copy(name = candidate)
                 }
         }
-        val providers = stored.ifEmpty {
-            if (prefs[Keys.providersCleared] == true || legacyBaseUrl.isBlank()) {
-                emptyList()
-            } else {
-                listOf(
-                    ModelProvider(
-                        id = "default",
-                        name = providerLabelFromUrl(legacyBaseUrl),
-                        baseUrl = legacyBaseUrl,
-                        apiKey = legacyApiKey,
-                        models = listOf(legacyModel).filter { it.isNotBlank() },
-                    ),
-                )
-            }
-        }
+        val providers = migrateProviders(
+            stored = stored,
+            storedBaseUrl = storedBaseUrl,
+            legacyApiKey = legacyApiKey,
+            legacyModel = legacyModel,
+            providersCleared = prefs[Keys.providersCleared] == true,
+        )
         val provider = providers.firstOrNull {
             it.id == prefs[Keys.activeProviderId] && it.enabled && it.models.isNotEmpty()
         }
@@ -288,8 +310,14 @@ class SettingsRepository(
             extraHeaders = decodeHeaders(SecretCrypto.decrypt(prefs[Keys.extraHeaders].orEmpty())),
             disabledTools = prefs[Keys.disabledTools] ?: emptySet(),
             toolHintDismissed = prefs[Keys.toolHintDismissed] ?: false,
+            onboardingDone = prefs[Keys.onboardingDone] ?: false,
         )
     }.stateIn(scope, SharingStarted.Eagerly, AppSettings())
+
+    /** null 表示 DataStore 尚未读取完成，避免冷启动时先闪一下引导页。 */
+    val onboardingDone: StateFlow<Boolean?> = context.settingsDataStore.data
+        .map { prefs -> prefs[Keys.onboardingDone] ?: false }
+        .stateIn(scope, SharingStarted.Eagerly, null)
 
     suspend fun save(settings: AppSettings) {
         val normalized = settings.normalizeActiveProvider()
@@ -325,6 +353,7 @@ class SettingsRepository(
             storeSecret(prefs, Keys.extraHeaders, encodeHeaders(settings.extraHeaders))
             prefs[Keys.disabledTools] = settings.disabledTools
             prefs[Keys.toolHintDismissed] = settings.toolHintDismissed
+            prefs[Keys.onboardingDone] = normalized.onboardingDone
         }
     }
 

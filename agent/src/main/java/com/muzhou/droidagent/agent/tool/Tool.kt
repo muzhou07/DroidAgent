@@ -9,7 +9,6 @@ import com.muzhou.droidagent.agent.shell.ShellJobManager
 import com.muzhou.droidagent.agent.workspace.VirtualFileSystem
 import com.muzhou.droidagent.agent.workspace.Workspace
 import com.muzhou.droidagent.agent.web.WebTools
-import android.content.Context
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -51,7 +50,6 @@ data class SubAgentRequest(
 )
 
 class ToolContext(
-    val context: Context,
     val workspace: Workspace,
     val vfs: VirtualFileSystem,
     val shell: ShellExecutor?,

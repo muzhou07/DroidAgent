@@ -22,13 +22,13 @@ DroidAgent 只做一件事：把 AI Agent 以原生 Android 应用的方式做�
 
 - **形态**：原生 Android 应用，Kotlin + Jetpack Compose，不使用 Node、WebView、React Native。
 - **包名**：`com.muzhou.droidagent`；Debug 变体为 `com.muzhou.droidagent.debug`。
-- **版本**：`1.3.1`（versionCode 6）。
+- **版本**：`1.4.0`（versionCode 7）。
 - **SDK**：`minSdk 26`、`targetSdk 35`、`compileSdk 35`。
 - **工具链**：JDK 17、Gradle 8.9、AGP 8.7.3、Kotlin 2.0.21。
 - **模块**：
-  - `app/`：Android UI、应用层、设置、会话存储、AgentRunner。
-  - `agent/`：可独立复用的 Agent 内核（LLM、工具、MCP、Shell、VFS、Web）。
-  - `agent/` 不应反向依赖 `app/`。
+  - `app/`：Android UI、应用层、设置、会话存储、SAF 工作区与 Shell/Termux 适配层、AgentRunner。
+  - `agent/`：纯 Kotlin/JVM 的 Agent 内核（LLM、工具循环、MCP、VFS 接口、Web）。
+  - `agent/` 不应反向依赖 `app/`，也不应引入 `android.*` / `androidx.*` 依赖。
 - **许可**：MIT。作者与维护者：`muzhou07`。
 - **仓库**：<https://github.com/muzhou07/DroidAgent>
 
@@ -50,6 +50,7 @@ DroidAgent 只做一件事：把 AI Agent 以原生 Android 应用的方式做�
 10. 应用图标为蓝底白色网络节点，保留 Android 13 `monochrome` 主题图标。
 11. Plan / Action 模式：Plan 只提供只读工具与规划能力；Action 可执行完整任务。入口位于输入区思考强度左侧。
 12. 多语言：界面文案必须放在 `res/values/strings.xml`（英文默认）与 `res/values-zh/strings.xml`（中文），Compose 使用 `stringResource`，不得在 UI 代码中直接写死文案；语言设置位于设置 → 应用 → 语言。
+13. 首次启动引导：仅在 `onboarding_done` 未设置且没有可用提供商/模型时展示；包含提供商、模型、Termux（可选）、默认权限与完成页，可跳过。已有配置的旧版本用户不展示；完成后写入 `onboarding_done`，之后不再出现。
 
 ## 3. 代码地图
 
@@ -59,17 +60,22 @@ agent/src/main/java/com/muzhou/droidagent/agent/
   PromptBuilder.kt      系统提示词、项目规则、压缩提示词
   AgentSettings.kt      PermissionMode / ReasoningEffort / 运行参数
   llm/                  OpenAI 兼容客户端、请求/响应模型、SSE
+  history/              历史清洗纯函数（sanitize / forRequest）
   tool/                 AgentTool 接口、内置工具、审批数据结构
-  workspace/            VFS 抽象、本地文件系统、SAF
-  shell/                内置 Shell、Termux RUN_COMMAND、后台任务
+  workspace/            VFS 接口、本地文件系统
+  shell/                ShellExecutor 接口、进程树工具、后台任务
   mcp/                  Streamable HTTP 客户端与管理器
   web/                  DuckDuckGo/Tavily 搜索、网页抓取、HTML 正文提取
 
 app/src/main/java/com/muzhou/droidagent/
   data/                 AppContainer、SettingsRepository、SessionStore、AgentRunner
+  data/workspace/       SAF 文件系统与工作区工厂（Android 适配）
+  data/shell/           内置 Shell / Termux 实现（Android 适配）
   ui/chat/              聊天列表、Composer、审批面板、工具卡片、ViewModel
+  ui/onboarding/        首次启动引导（提供商、模型、Termux、权限、完成页）
   ui/markdown/          Markdown 解析/渲染、代码高亮
-  ui/settings/          设置主页与子页
+  ui/settings/          设置骨架、页面路由与共享组件
+  ui/settings/model|agent|tools|mcp|app|home  各设置子页（按功能拆分）
   ui/drawer/            侧栏会话树
   ui/files|terminal|workspace
   provider/             WorkspaceDocumentsProvider：默认工作区注册到系统文件应用
@@ -77,7 +83,7 @@ app/src/main/java/com/muzhou/droidagent/
 
 ### 关键数据
 
-- DataStore：`droidagent_settings`，包含 `api_key`、`tavily_key`、`extra_headers`、`agent_mode`、`last_workspace_id` 等。
+- DataStore：`droidagent_settings`，包含 `api_key`、`tavily_key`、`extra_headers`、`agent_mode`、`last_workspace_id`、`onboarding_done` 等。
 - SQLite：`droidagent.db`，当前 `DB_VERSION = 3`，启用 WAL。
 - 表：`sessions`、`messages`、`workspaces`、`mcp_servers`。
 - 密钥：`SecretCrypto` 使用 Android Keystore（AES/GCM，别名 `droidagent_secret_key_v1`），存储格式 `v1:<Base64(IV+密文)>`。
@@ -92,6 +98,14 @@ app/src/main/java/com/muzhou/droidagent/
 3. 无工具调用则结束；有工具调用则逐个审批并执行。
 4. 工具结果写回历史并持久化，进入下一轮。
 5. 接近上下文窗口时调用模型生成摘要，保留最近消息。
+
+### 首次启动引导
+- 入口在 `DroidAgentRoot`：`SettingsRepository.onboardingDone` 为 `null` 时等待 DataStore；为 `false` 且 `shouldShowOnboarding()` 为真时显示 `ui/onboarding/OnboardingScreen`。
+- `shouldShowOnboarding()` 在已有可用提供商/模型（含旧版单提供商配置）时返回 `false`，保证升级用户不被打扰。
+- 五步：欢迎、提供商与模型（可拉取或手填）、Termux（可选）、默认权限、完成页；跳过或完成都会立即写入 `onboarding_done`。
+- Tavily Key 不在引导中配置，保留在 设置 → Agent 设置。
+- Termux（可选）夹在提供商与权限之间：展示安装状态、RUN_COMMAND 权限状态，提供下载入口、授权按钮、可复制的 `termux-setup-storage` 与 `allow-external-apps` 命令，以及启用开关；状态可手动重新检测。
+- 所有新文案同时在 `values/strings.xml` 与 `values-zh/strings.xml` 中维护。
 
 ### 审批
 - 审批入口在 `AgentLoop.executeTool()`。
@@ -127,6 +141,9 @@ app/src/main/java/com/muzhou/droidagent/
 ### Web
 - `WebTools` 负责搜索与抓取。
 - 搜索优先 Tavily；未配置 Key 时回退 Bing 与 DuckDuckGo。
+- 长查询不做本地改写：搜索词由模型从对话中提取 2–5 个关键词后自行构造；`prepareQuery()` 只归一化空白，超过 200 字符的段落查询直接报错，要求模型重新提取关键词（提示词与工具描述中已写明）。
+- 结果由 `rankHits()` 按 URL 去重并按关键词重合度排序，摘要与正文均有长度上限。
+- Bing 对中文句首虚词（如“如何”）排序极差，提示词要求模型把主体词放在查询最前。
 - `web_fetch` 支持任意 http(s) 地址，包括本机、内网与保留地址。
 - 抓取使用桌面/移动 UA 重试，支持重定向、编码识别与正文提取。
 
@@ -196,7 +213,7 @@ keyPassword=******
 ### 测试
 
 ```bash
-./gradlew :agent:testDebugUnitTest :app:testDebugUnitTest :app:lintDebug
+./gradlew :agent:test :app:testDebugUnitTest :app:lintDebug
 ```
 
 发布前至少确认：
@@ -210,7 +227,7 @@ keyPassword=******
 ### 发布检查
 1. 更新 `README.md`（英文主文档）与 `README_zh.md`（中文）的功能、限制与测试覆盖。
 2. 更新 `SECURITY.md`（安全相关改动）。
-3. 更新 `docs/RELEASE_NOTES_v1.3.1.md`（用户可见改动、产物、签名指纹）。
+3. 更新 `docs/RELEASE_NOTES_v1.4.0.md`（用户可见改动、产物、签名指纹）。
 4. 更新 `THIRD_PARTY_NOTICES.md`（新增依赖/参考项目）。
 5. 更新截图（UI 改动）。
 6. 确认 `git status` 不包含密钥、APK、日志、数据库。
@@ -235,7 +252,7 @@ keyPassword=******
 - `README.md`：英文主文档（功能、构建、测试、限制、用法）
 - `README_zh.md`：中文版 README，与英文版保持同步
 - `SECURITY.md`：安全设计、已知风险、报告渠道
-- `docs/RELEASE_NOTES_v1.3.1.md`：版本说明与产物
+- `docs/RELEASE_NOTES_v1.4.0.md`：版本说明与产物
 - `THIRD_PARTY_NOTICES.md`：依赖与参考项目
 - `AGENTS.md`：开发流程、约束、命令
 - `docs/screenshots/`：UI 变化
@@ -243,7 +260,6 @@ keyPassword=******
 
 ## 9. 提交与协作
 
-- 保持提交聚焦，一个提交只做一类改动。
 - 不提交构建产物、日志、临时文件、密钥。
 - 修改行为时同步测试与文档。
 - 安全问题不要公开披露，按 `SECURITY.md` 的渠道报告。

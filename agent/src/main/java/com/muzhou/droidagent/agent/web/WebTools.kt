@@ -59,21 +59,25 @@ class WebTools(
             .build()
     }
 
-    private data class SearchHit(val title: String, val url: String, val snippet: String)
+    internal data class SearchHit(val title: String, val url: String, val snippet: String)
+
+    private data class RankedHit(val hit: SearchHit, val index: Int, val score: Int)
 
     suspend fun search(query: String, maxResults: Int, tavilyKey: String): String =
         withContext(Dispatchers.IO) {
+            val engineQuery = prepareQuery(query)
+            val terms = extractTerms(engineQuery)
             val errors = ArrayList<String>()
             if (tavilyKey.isNotBlank()) {
                 try {
-                    searchTavily(query, maxResults, tavilyKey)?.let { return@withContext it }
+                    searchTavily(engineQuery, maxResults, tavilyKey)?.let { return@withContext it }
                 } catch (e: Exception) {
                     errors.add("Tavily: ${e.message.orEmpty().take(160)}")
                 }
             }
             val engines = listOf<Pair<String, () -> String?>>(
-                "Bing" to { searchBing(query, maxResults) },
-                "DuckDuckGo" to { searchDuckDuckGo(query, maxResults) },
+                "Bing" to { searchBing(engineQuery, maxResults, terms) },
+                "DuckDuckGo" to { searchDuckDuckGo(engineQuery, maxResults, terms) },
             )
             for ((name, engine) in engines) {
                 try {
@@ -250,18 +254,21 @@ class WebTools(
         val answer = (root["answer"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
         if ((results == null || results.isEmpty()) && answer == null) return null
         return buildString {
-            answer?.let { append("Summary: ").append(it).append("\n\n") }
+            answer?.let { append("Summary: ").append(clipInline(it, MAX_ANSWER_CHARS)).append("\n\n") }
             results?.take(maxResults)?.forEachIndexed { index, element ->
                 val obj = element.jsonObject
                 append(index + 1).append(". ")
-                append((obj["title"] as? JsonPrimitive)?.contentOrNull ?: "(untitled)").append('\n')
+                append(clipInline((obj["title"] as? JsonPrimitive)?.contentOrNull ?: "(untitled)", MAX_TITLE_CHARS))
+                    .append('\n')
                 append((obj["url"] as? JsonPrimitive)?.contentOrNull.orEmpty()).append('\n')
-                append((obj["content"] as? JsonPrimitive)?.contentOrNull.orEmpty().take(600)).append("\n\n")
+                val content = (obj["content"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                if (content.isNotBlank()) append(clipInline(content, MAX_SNIPPET_CHARS)).append('\n')
+                append('\n')
             }
         }.trim()
     }
 
-    private fun searchDuckDuckGo(query: String, maxResults: Int): String? {
+    private fun searchDuckDuckGo(query: String, maxResults: Int, terms: List<String>): String? {
         val htmlUrl = "https://html.duckduckgo.com/html/".toHttpUrlOrNull()!!
         val liteUrl = "https://lite.duckduckgo.com/lite/".toHttpUrlOrNull()!!
             .newBuilder().addQueryParameter("q", query).build()
@@ -290,7 +297,7 @@ class WebTools(
                 } else {
                     parseDuckLite(doc)
                 }
-                formatHits(hits, maxResults)?.let { return it }
+                formatHits(hits, maxResults, terms)?.let { return it }
             } catch (e: Exception) {
                 lastError = e
             }
@@ -299,15 +306,23 @@ class WebTools(
         return null
     }
 
-    private fun searchBing(query: String, maxResults: Int): String? {
+    private fun searchBing(query: String, maxResults: Int, terms: List<String>): String? {
+        val cjk = query.any { it.code in CJK_RANGE }
         val url = "https://www.bing.com/search".toHttpUrlOrNull()!!
             .newBuilder()
             .addQueryParameter("q", query)
-            .addQueryParameter("setlang", "zh-Hans")
-            .addQueryParameter("mkt", "zh-CN")
+            .apply {
+                if (cjk) {
+                    addQueryParameter("setlang", "zh-Hans")
+                    addQueryParameter("mkt", "zh-CN")
+                } else {
+                    addQueryParameter("setlang", "en")
+                    addQueryParameter("mkt", "en-US")
+                }
+            }
             .build()
         val hits = parseBing(getDocument(url, DESKTOP_USER_AGENT))
-        return formatHits(hits, maxResults)
+        return formatHits(hits, maxResults, terms)
     }
 
     private fun getDocument(
@@ -370,20 +385,123 @@ class WebTools(
             )
         }
 
-    private fun formatHits(hits: List<SearchHit>, maxResults: Int): String? {
-        val unique = LinkedHashMap<String, SearchHit>()
-        hits.forEach { hit ->
-            if (hit.url.isNotBlank() && !unique.containsKey(hit.url)) unique[hit.url] = hit
-        }
-        if (unique.isEmpty()) return null
+    private fun formatHits(hits: List<SearchHit>, maxResults: Int, terms: List<String>): String? {
+        val ranked = rankHits(hits, terms)
+        if (ranked.isEmpty()) return null
         return buildString {
-            unique.values.take(maxResults).forEachIndexed { index, hit ->
-                append(index + 1).append(". ").append(hit.title).append('\n')
+            ranked.take(maxResults).forEachIndexed { index, hit ->
+                append(index + 1).append(". ").append(clipInline(hit.title, MAX_TITLE_CHARS)).append('\n')
                 append(hit.url).append('\n')
-                if (hit.snippet.isNotBlank()) append(hit.snippet.take(500)).append('\n')
+                if (hit.snippet.isNotBlank()) {
+                    append(clipInline(hit.snippet, MAX_SNIPPET_CHARS)).append('\n')
+                }
                 append('\n')
             }
         }.trim()
+    }
+
+    /** Deduplicate by canonical URL, then rank by query-term overlap while keeping engine order for ties. */
+    internal fun rankHits(hits: List<SearchHit>, terms: List<String>): List<SearchHit> {
+        val unique = LinkedHashMap<String, Pair<SearchHit, Int>>()
+        hits.forEachIndexed { index, hit ->
+            val key = canonicalUrl(hit.url)
+            if (key.isBlank()) return@forEachIndexed
+            val existing = unique[key]
+            when {
+                existing == null -> unique[key] = hit to index
+                hit.snippet.length > existing.first.snippet.length -> unique[key] = hit to index
+            }
+        }
+        return unique.values
+            .map { (hit, index) -> RankedHit(hit, index, scoreHit(hit, terms)) }
+            .sortedWith(compareByDescending<RankedHit> { it.score }.thenBy { it.index })
+            .let { ranked -> if (ranked.any { it.score > 0 }) ranked.filter { it.score >= 0 } else ranked }
+            .map { it.hit }
+    }
+
+    private fun scoreHit(hit: SearchHit, terms: List<String>): Int {
+        if (terms.isEmpty()) return 0
+        val title = hit.title.lowercase()
+        val snippet = hit.snippet.lowercase()
+        val url = hit.url.lowercase()
+        var score = 0
+        var matched = 0
+        for (term in terms) {
+            val inTitle = title.contains(term)
+            val inSnippet = snippet.contains(term)
+            val inUrl = url.contains(term)
+            if (inTitle || inSnippet || inUrl) matched++
+            score += when {
+                inTitle -> 3
+                inSnippet -> 2
+                inUrl -> 1
+                else -> 0
+            }
+        }
+        if (terms.size > 1) {
+            val coverage = matched.toDouble() / terms.size
+            score += when {
+                coverage >= 0.8 -> 6
+                coverage >= 0.5 -> 3
+                else -> 0
+            }
+            if (matched == 0) score -= 4
+        }
+        return score
+    }
+
+    private fun canonicalUrl(raw: String): String {
+        val url = raw.trim().toHttpUrlOrNull() ?: return raw.trim()
+        val builder = url.newBuilder().fragment(null)
+        TRACKING_PARAMS.forEach { builder.removeAllQueryParameters(it) }
+        val path = url.encodedPath.trimEnd('/')
+        return builder
+            .encodedPath(path.ifEmpty { "/" })
+            .build()
+            .toString()
+            .lowercase()
+    }
+
+    /**
+     * The agent extracts keywords from the conversation and composes the query itself; the tool only
+     * normalizes whitespace and rejects paragraph-sized input instead of silently rewriting it.
+     */
+    internal fun prepareQuery(raw: String): String {
+        val query = normalizeText(raw).replace(Regex("\\s+"), " ").trim()
+        if (query.isBlank()) throw ToolException("Search query is empty")
+        if (query.length > MAX_QUERY_CHARS) {
+            throw ToolException(
+                "Search query is too long (${query.length} chars). Extract 2-5 keywords from the conversation " +
+                    "and call web_search again with a short keyword query; do not paste sentences, paragraphs, or page text.",
+            )
+        }
+        return query
+    }
+
+    internal fun extractTerms(query: String): List<String> {
+        val terms = LinkedHashSet<String>()
+        Regex("[\\p{L}\\p{N}]+").findAll(query.lowercase()).forEach { match ->
+            val token = match.value
+            if (token.length < 2) return@forEach
+            if (token.any { it.code in CJK_RANGE }) {
+                if (token.length <= 3) {
+                    if (token !in STOP_WORDS) terms.add(token)
+                } else {
+                    for (i in 0..token.length - 2) {
+                        val bigram = token.substring(i, i + 2)
+                        if (bigram !in STOP_WORDS) terms.add(bigram)
+                    }
+                }
+            } else if (token !in STOP_WORDS) {
+                terms.add(token)
+            }
+        }
+        return terms.take(MAX_TERMS)
+    }
+
+    private fun clipInline(text: String, maxChars: Int): String {
+        val oneLine = text.replace(Regex("[\\r\\n]+"), " ").trim()
+        return if (oneLine.length <= maxChars) oneLine else oneLine.take(maxChars - 1).trimEnd() + "…"
     }
 
     private fun decodeDuckUrl(href: String): String {
@@ -438,6 +556,24 @@ class WebTools(
         private const val MAX_ATTEMPTS = 3
         private const val MAX_REDIRECTS = 20
         private const val MAX_BODY_BYTES = 10L * 1024 * 1024
+        private const val MAX_QUERY_CHARS = 200
+        private const val MAX_TERMS = 24
+        private const val MAX_TITLE_CHARS = 160
+        private const val MAX_SNIPPET_CHARS = 300
+        private const val MAX_ANSWER_CHARS = 600
+        private val CJK_RANGE = 0x4E00..0x9FFF
+        private val STOP_WORDS = setOf(
+            "the", "and", "for", "with", "from", "that", "this", "these", "those", "into",
+            "about", "after", "before", "what", "when", "where", "which", "while", "who",
+            "how", "why", "are", "was", "were", "has", "have", "had", "not", "you", "your",
+            "its", "it's", "can", "could", "should", "would", "will", "does", "did", "but",
+            "什么", "如何", "怎么", "怎样", "哪些", "哪个", "这个", "那个", "以及", "我们",
+            "你们", "他们", "一个", "可以", "是否", "请问", "帮我",
+        )
+        private val TRACKING_PARAMS = listOf(
+            "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
+            "gclid", "fbclid", "msclkid", "spm", "ref", "ref_src",
+        )
         private const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         private const val MOBILE_USER_AGENT =

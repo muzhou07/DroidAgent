@@ -1,5 +1,6 @@
 package com.muzhou.droidagent.agent
 
+import com.muzhou.droidagent.agent.history.HistorySanitizer
 import com.muzhou.droidagent.agent.llm.ChatMessage
 import com.muzhou.droidagent.agent.llm.LlmEvent
 import com.muzhou.droidagent.agent.llm.OpenAiClient
@@ -85,7 +86,7 @@ class AgentLoop(
         while (round < maxRounds) {
             currentCoroutineContext().ensureActive()
             round++
-            eventSink(AgentEvent.TurnStarted(round))
+            eventSink(AgentEvent.TurnStarted)
             val system = buildSystemPrompt()
             maybeCompact(history, system)
             val finalSystem = buildSystemPrompt()
@@ -116,7 +117,7 @@ class AgentLoop(
             )
             val requestMessages = buildList {
                 add(ChatMessage.system(finalSystem))
-                addAll(prepareForRequest(history))
+                addAll(HistorySanitizer.forRequest(history))
             }
             val messageId = "asst_" + UUID.randomUUID().toString().take(8)
             val text = StringBuilder()
@@ -204,7 +205,7 @@ class AgentLoop(
                     ),
                 )
             }
-            eventSink(AgentEvent.RoundCommitted(messageId, toolCalls.isNotEmpty()))
+            eventSink(AgentEvent.RoundCommitted(messageId))
             eventSink(
                 AgentEvent.UsageUpdated(
                     messageId = messageId,
@@ -285,7 +286,6 @@ class AgentLoop(
         eventSink(
             AgentEvent.ToolCallFinished(
                 toolCallId = call.id,
-                name = call.function.name,
                 output = result.content,
                 isError = result.isError,
                 summary = result.summary,
@@ -362,81 +362,6 @@ class AgentLoop(
             if (found.size >= 2) break
         }
         return found.joinToString("\n\n").ifBlank { null }
-    }
-
-    /**
-     * Sanitizes the history before a model request:
-     * - drops assistant messages with no text and no tool calls (reasoning-only or empty);
-     * - drops orphan tool results;
-     * - fills missing tool results so every tool_call has a matching tool message;
-     * - never echoes reasoning_content back to the provider.
-     */
-    private fun prepareForRequest(history: List<ChatMessage>): List<ChatMessage> {
-        val output = ArrayList<ChatMessage>(history.size + 4)
-        val pending = LinkedHashMap<String, String>()
-
-        fun flushPending() {
-            pending.forEach { (id, name) ->
-                output.add(
-                    ChatMessage.tool(
-                        id,
-                        name,
-                        "Tool call was interrupted before returning a result.",
-                    ),
-                )
-            }
-            pending.clear()
-        }
-
-        for (message in history) {
-            when (message.role) {
-                "assistant" -> {
-                    val text = message.plainText()
-                    if (text.isBlank() && message.toolCalls.isNullOrEmpty()) continue
-                    flushPending()
-                    output.add(normalizeForRequest(message, text))
-                    message.toolCalls?.forEach { pending[it.id] = it.function.name }
-                }
-
-                "tool" -> {
-                    val id = message.toolCallId ?: continue
-                    if (pending.remove(id) == null) continue
-                    val text = message.plainText()
-                    val clean = message.copy(isError = null)
-                    output.add(
-                        if (text.isBlank()) {
-                            clean.copyWithContent("(empty tool result)")
-                        } else {
-                            normalizeForRequest(clean, text)
-                        },
-                    )
-                }
-
-                else -> {
-                    flushPending()
-                    output.add(message)
-                }
-            }
-        }
-        flushPending()
-        return output
-    }
-
-    private fun normalizeForRequest(message: ChatMessage, text: String): ChatMessage {
-        val normalized = if (message.role == "assistant") {
-            message.copy(reasoningContent = null)
-        } else {
-            message
-        }
-        return when {
-            normalized.role == "tool" && text.length > 24_000 ->
-                normalized.copyWithContent(text.take(24_000) + "\n…(tool output truncated)")
-
-            normalized.role == "assistant" && text.length > 32_000 ->
-                normalized.copyWithContent(text.take(32_000) + "\n…(content truncated)")
-
-            else -> normalized
-        }
     }
 
     private suspend fun maybeCompact(history: MutableList<ChatMessage>, systemPrompt: String) {

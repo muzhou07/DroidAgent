@@ -3,10 +3,10 @@ package com.muzhou.droidagent.agent
 import com.muzhou.droidagent.agent.llm.Usage
 
 sealed interface AgentEvent {
-    data class TurnStarted(val round: Int) : AgentEvent
+    data object TurnStarted : AgentEvent
     data class AssistantDelta(val messageId: String, val text: String) : AgentEvent
     data class ReasoningDelta(val messageId: String, val text: String) : AgentEvent
-    data class RoundCommitted(val messageId: String, val hasToolCalls: Boolean) : AgentEvent
+    data class RoundCommitted(val messageId: String) : AgentEvent
     data class ToolCallStarted(
         val toolCallId: String,
         val name: String,
@@ -14,7 +14,6 @@ sealed interface AgentEvent {
     ) : AgentEvent
     data class ToolCallFinished(
         val toolCallId: String,
-        val name: String,
         val output: String,
         val isError: Boolean,
         val summary: String?,

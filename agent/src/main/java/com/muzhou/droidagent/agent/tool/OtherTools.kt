@@ -6,15 +6,17 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 class WebSearchTool : AgentTool {
     override val name = "web_search"
-    override val description = "Search the internet with a search engine and return titles, links, and snippets."
+    override val description =
+        "Search the internet and return titles, URLs, and short snippets. Extract 2-5 keywords from the conversation " +
+            "(subject, product, version, error code), then compose a short query from those keywords yourself. " +
+            "Never paste the user's message, paragraphs, or page text into the query; use web_fetch to read a page in depth. " +
+            "Search operators such as quoted phrases, site:, and filetype: are passed through unchanged."
     override val parameters = Schemas.objectSchema(
         mapOf(
-            "query" to Schemas.string("Search query"),
+            "query" to Schemas.string("Short keyword query you composed from the conversation (2-5 terms, subject first)"),
             "max_results" to Schemas.integer("Maximum number of results", 5),
         ),
         required = listOf("query"),
@@ -36,7 +38,7 @@ class WebSearchTool : AgentTool {
 
 class WebFetchTool : AgentTool {
     override val name = "web_fetch"
-    override val description = "Fetch a web page and extract its readable body text, for reading docs, articles, or search result pages."
+    override val description = "Fetch a web page and extract its readable body text, for reading docs, articles, or search result pages. Lower max_chars when you only need a section."
     override val parameters = Schemas.objectSchema(
         mapOf(
             "url" to Schemas.string("http/https URL to fetch"),

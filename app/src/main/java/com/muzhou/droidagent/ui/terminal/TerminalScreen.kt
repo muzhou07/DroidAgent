@@ -1,6 +1,6 @@
 package com.muzhou.droidagent.ui.terminal
 
-import com.muzhou.droidagent.agent.shell.ShellProvider
+import com.muzhou.droidagent.data.shell.ShellProvider
 import com.muzhou.droidagent.agent.workspace.Workspace
 import com.muzhou.droidagent.R
 import com.muzhou.droidagent.ui.components.CircleBackButton

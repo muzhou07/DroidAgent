@@ -73,17 +73,10 @@
 
     <!-- Agent settings -->
     <string name="agent_mode">Agent mode</string>
-    <string name="agent_mode_plan">Plan</string>
-    <string name="agent_mode_action">Action</string>
-    <string name="agent_mode_plan_desc">Read, search and plan only. No file changes or commands.</string>
-    <string name="agent_mode_action_desc">Full capability. Can modify files and run commands.</string>
     <string name="permission">Permission</string>
     <string name="permission_ask">Ask</string>
-    <string name="permission_ask_desc">Approve every write, delete and shell call.</string>
     <string name="permission_auto">Auto</string>
-    <string name="permission_auto_desc">Run everything without confirmation.</string>
     <string name="permission_read_only">Read only</string>
-    <string name="permission_read_only_desc">Reject all write and command tools at runtime.</string>
     <string name="termux_shell">Termux Shell</string>
     <string name="section_search_extra">Search &amp; instructions</string>
     <string name="section_subagents">Subagents</string>
@@ -150,7 +143,6 @@
     <string name="mcp_status_connecting">Connecting · %1$s</string>
     <string name="delete_mcp_title">Delete MCP server?</string>
     <string name="delete_mcp_message">The configuration for “%1$s” will be removed.</string>
-    <string name="mcp_url_empty">URL cannot be empty</string>
     <string name="mcp_name_url_empty">Name and URL cannot be empty</string>
     <string name="mcp_url_scheme">URL must start with http:// or https://</string>
     <string name="add_mcp_title">Add MCP server</string>
@@ -170,7 +162,6 @@
     <string name="language_en">English</string>
 
     <!-- About -->
-    <string name="section_version">App</string>
     <string name="version">Version</string>
     <string name="checking">Checking…</string>
     <string name="licenses">Open-source licenses</string>
@@ -186,13 +177,11 @@
     <string name="update_download">Download</string>
     <string name="current_version">Current version v%1$s</string>
     <string name="no_release_notes">No release notes</string>
-    <string name="toggle_permission">Toggle permission</string>
     <string name="termux_permission_required">RUN_COMMAND permission not granted</string>
     <string name="up_to_date">You are up to date</string>
     <string name="update_check_failed">Update check failed: %1$s</string>
 
     <!-- Chat -->
-    <string name="chat_new_chat">New chat</string>
     <string name="chat_input_hint">Describe a task…</string>
     <string name="chat_add_attachment">Add attachment</string>
     <string name="chat_select_model">Select model</string>
@@ -209,7 +198,6 @@
     <string name="chat_working">Working…</string>
     <string name="chat_copy">Copy</string>
     <string name="chat_regenerate">Regenerate</string>
-    <string name="chat_usage">Usage</string>
     <string name="chat_default_workspace">Default workspace</string>
     <string name="chat_tool_arguments">Arguments</string>
     <string name="chat_tool_output">Output</string>
@@ -223,9 +211,6 @@
     <string name="chat_workspace_root">Workspace root</string>
     <string name="chat_attachment_message">(attachment message)</string>
     <string name="chat_interrupted_tool">(This tool call was interrupted and returned no result. Context will be repaired on the next message.)</string>
-    <string name="chat_time_rounds">%1$d rounds · %2$d steps</string>
-    <string name="chat_approval_title">Approval required</string>
-    <string name="chat_approval_allow_once">Allow once</string>
     <string name="chat_approval_allow_session">Always allow in this session</string>
     <string name="chat_approval_deny">Deny</string>
     <string name="chat_approval_changes">Changes</string>
@@ -417,4 +402,58 @@
     <string name="kernel_shell_summary">%1$s · exit %2$d</string>
     <string name="kernel_backend_unavailable">Unavailable</string>
     <string name="kernel_local_terminal">Local terminal</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_tagline">Your on-device AI agent.</string>
+    <string name="onboarding_point_local">Local-first</string>
+    <string name="onboarding_point_local_summary">Encrypted, no telemetry</string>
+    <string name="onboarding_point_native">Native Android</string>
+    <string name="onboarding_point_native_summary">No WebView, native UI</string>
+    <string name="onboarding_point_models">Pick your model</string>
+    <string name="onboarding_point_models_summary">Multi-provider support</string>
+    <string name="onboarding_point_tasks">Real task execution</string>
+    <string name="onboarding_point_tasks_summary">Files, shell, web, MCP</string>
+    <string name="onboarding_setup_termux">Termux shell</string>
+    <string name="onboarding_setup_permission">Tool permissions</string>
+    <string name="onboarding_start">Get started</string>
+    <string name="onboarding_skip">Skip for now</string>
+    <string name="onboarding_next">Next</string>
+    <string name="onboarding_finish">Start using DroidAgent</string>
+    <string name="onboarding_provider_title">Connect a model service</string>
+    <string name="onboarding_provider_desc">DroidAgent works with OpenAI-compatible APIs. Add one provider now; you can add more later in Settings.</string>
+    <string name="onboarding_fetch_models">Fetch models</string>
+    <string name="onboarding_fetch_desc">Load the available models from the server</string>
+    <string name="onboarding_fetch_hint">Enter the API key first. If the service exposes no model list, type a model name below.</string>
+    <string name="onboarding_manual_model">Add a model name</string>
+    <string name="onboarding_local_hint">Local services can leave the API key empty.</string>
+    <string name="onboarding_show_all_models">Show all %1$d models</string>
+    <string name="onboarding_show_less_models">Show fewer</string>
+    <string name="onboarding_permission_title">Choose how tools run</string>
+    <string name="onboarding_permission_desc">This is the default permission mode. You can change it anytime in Settings → Agent settings.</string>
+    <string name="onboarding_permission_ask_desc">Ask before file writes, deletions, and shell commands (recommended).</string>
+    <string name="onboarding_permission_auto_desc">Run tools without confirmation. Faster, but riskier.</string>
+    <string name="onboarding_permission_read_only_desc">Read-only: no writes or shell commands.</string>
+    <string name="onboarding_termux_title">Configure Termux (optional)</string>
+    <string name="onboarding_termux_desc">Termux provides a Linux shell (git, node, python) in shared-storage workspaces. Without it, the app uses its built-in shell, which only works in app-private workspaces.</string>
+    <string name="onboarding_termux_install">Termux installed</string>
+    <string name="onboarding_termux_installed">Installed</string>
+    <string name="onboarding_termux_not_installed">Not installed</string>
+    <string name="onboarding_termux_download">Get Termux</string>
+    <string name="onboarding_termux_permission">RUN_COMMAND permission</string>
+    <string name="onboarding_termux_granted">Granted</string>
+    <string name="onboarding_termux_not_granted">Not granted</string>
+    <string name="onboarding_termux_grant">Grant</string>
+    <string name="onboarding_termux_steps">Run these in Termux</string>
+    <string name="onboarding_termux_restart">Then restart Termux so the new property takes effect.</string>
+    <string name="onboarding_termux_copy">Copy command</string>
+    <string name="onboarding_termux_copied">Copied</string>
+    <string name="onboarding_termux_recheck">Check again</string>
+    <string name="onboarding_termux_enable">Use Termux shell</string>
+    <string name="onboarding_termux_enable_desc">Only for shared-storage workspaces. App-private workspaces keep the built-in shell.</string>
+    <string name="onboarding_termux_hint">Install Termux before granting the permission.</string>
+    <string name="onboarding_termux_permission_denied">RUN_COMMAND permission was not granted. You can grant it later in Settings → Agent settings.</string>
+    <string name="onboarding_done_title">Welcome to DroidAgent</string>
+    <string name="onboarding_done_desc">Setup is saved. You can change everything later in Settings.</string>
+    <string name="onboarding_done_enabled">Enabled</string>
+    <string name="onboarding_done_disabled">Not enabled</string>
 </resources>

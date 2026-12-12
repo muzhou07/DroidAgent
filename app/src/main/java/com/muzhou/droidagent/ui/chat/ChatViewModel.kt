@@ -5,12 +5,13 @@ import com.muzhou.droidagent.agent.AgentEvent
 import com.muzhou.droidagent.agent.AgentMode
 import com.muzhou.droidagent.agent.CommittedMessage
 import com.muzhou.droidagent.agent.ReasoningEffort
+import com.muzhou.droidagent.agent.history.HistorySanitizer
 import com.muzhou.droidagent.agent.llm.ChatMessage
 import com.muzhou.droidagent.agent.tool.ApprovalDecision
 import com.muzhou.droidagent.agent.tool.ApprovalHandler
 import com.muzhou.droidagent.agent.tool.ApprovalRequest
 import com.muzhou.droidagent.agent.workspace.Workspace
-import com.muzhou.droidagent.agent.workspace.WorkspaceFactory
+import com.muzhou.droidagent.data.workspace.WorkspaceFactory
 import com.muzhou.droidagent.agent.workspace.WorkspaceKind
 import com.muzhou.droidagent.data.AppContainer
 import com.muzhou.droidagent.data.AppSettings
@@ -154,7 +155,7 @@ class ChatViewModel(
         }
         val stored = withContext(Dispatchers.IO) { db.listMessages(session.id) }
         val prepared = withContext(Dispatchers.Default) {
-            val repaired = repairHistory(stored.map { it.message })
+            val repaired = HistorySanitizer.sanitize(stored.map { it.message }).toMutableList()
             repaired to buildItems(stored)
         }
         history = prepared.first
@@ -328,7 +329,7 @@ class ChatViewModel(
                 withContext(Dispatchers.IO) { db.deleteMessagesAfterSeq(session.id, lastUser.seq) }
                 val kept = stored.filter { it.seq <= lastUser.seq }
                 val prepared = withContext(Dispatchers.Default) {
-                    repairHistory(kept.map { it.message }) to buildItems(kept)
+                    HistorySanitizer.sanitize(kept.map { it.message }).toMutableList() to buildItems(kept)
                 }
                 history = prepared.first
                 _state.update { it.copy(items = prepared.second, isRunning = true, error = null, usage = null) }
@@ -789,35 +790,6 @@ class ChatViewModel(
         }
     }
 
-    private fun repairHistory(messages: List<ChatMessage>): MutableList<ChatMessage> {
-        val result = ArrayList<ChatMessage>()
-        val pending = LinkedHashMap<String, String>()
-        fun flushPending() {
-            pending.forEach { (id, name) ->
-                result.add(ChatMessage.tool(id, name, "(The tool call was interrupted by the user without a result.)"))
-            }
-            pending.clear()
-        }
-        for (message in messages) {
-            if (message.role == "note" || message.role == "note_error") continue
-            if (message.role == "tool") {
-                val id = message.toolCallId ?: continue
-                if (pending.remove(id) != null) result.add(message)
-                continue
-            }
-            if (pending.isNotEmpty()) flushPending()
-            if (message.role == "assistant") {
-                if (message.plainText().isBlank() && message.toolCalls.isNullOrEmpty()) {
-                    continue
-                }
-                message.toolCalls?.forEach { pending[it.id] = it.function.name }
-            }
-            result.add(message)
-        }
-        flushPending()
-        return result
-    }
-
     private fun ensureCommittedItem(committed: CommittedMessage) {
         if (committed.message.role != "assistant") return
         _state.update { st ->
@@ -850,7 +822,7 @@ class ChatViewModel(
     private fun handleEvent(event: AgentEvent) {
         lastAgentActivityAt = System.currentTimeMillis()
         when (event) {
-            is AgentEvent.TurnStarted -> flushStreams()
+            AgentEvent.TurnStarted -> flushStreams()
             is AgentEvent.AssistantDelta -> enqueueDelta(event.messageId, event.text, false)
             is AgentEvent.ReasoningDelta -> enqueueDelta(event.messageId, event.text, true)
             is AgentEvent.RoundCommitted -> {

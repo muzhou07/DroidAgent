@@ -72,17 +72,10 @@
 
     <!-- Agent settings -->
     <string name="agent_mode">Agent 模式</string>
-    <string name="agent_mode_plan">Plan</string>
-    <string name="agent_mode_action">Action</string>
-    <string name="agent_mode_plan_desc">只分析、阅读与规划，不修改文件或执行命令。</string>
-    <string name="agent_mode_action_desc">可执行完整任务，包括写文件与运行命令。</string>
     <string name="permission">权限</string>
     <string name="permission_ask">询问</string>
-    <string name="permission_ask_desc">写文件、删除与命令逐次确认。</string>
     <string name="permission_auto">自动执行</string>
-    <string name="permission_auto_desc">无需确认，全部自动执行。</string>
     <string name="permission_read_only">只读</string>
-    <string name="permission_read_only_desc">运行期拒绝所有写入与命令工具。</string>
     <string name="termux_shell">Termux Shell</string>
     <string name="section_search_extra">搜索与指令</string>
     <string name="section_subagents">子代理</string>
@@ -149,7 +142,6 @@
     <string name="mcp_status_connecting">连接中… · %1$s</string>
     <string name="delete_mcp_title">删除 MCP 服务器？</string>
     <string name="delete_mcp_message">「%1$s」的配置将被删除。</string>
-    <string name="mcp_url_empty">URL 不能为空</string>
     <string name="mcp_name_url_empty">名称与 URL 不能为空</string>
     <string name="mcp_url_scheme">URL 必须以 http:// 或 https:// 开头</string>
     <string name="add_mcp_title">添加 MCP 服务器</string>
@@ -169,7 +161,6 @@
     <string name="language_en">English</string>
 
     <!-- About -->
-    <string name="section_version">应用</string>
     <string name="version">版本</string>
     <string name="checking">检查中…</string>
     <string name="licenses">开源许可</string>
@@ -185,13 +176,11 @@
     <string name="update_download">前往下载</string>
     <string name="current_version">当前版本 v%1$s</string>
     <string name="no_release_notes">暂无更新说明</string>
-    <string name="toggle_permission">切换权限</string>
     <string name="termux_permission_required">未授予 Termux RUN_COMMAND 权限</string>
     <string name="up_to_date">已是最新版本</string>
     <string name="update_check_failed">检查更新失败：%1$s</string>
 
     <!-- Chat -->
-    <string name="chat_new_chat">新对话</string>
     <string name="chat_input_hint">输入任务…</string>
     <string name="chat_add_attachment">添加附件</string>
     <string name="chat_select_model">选择模型</string>
@@ -208,7 +197,6 @@
     <string name="chat_working">处理中…</string>
     <string name="chat_copy">复制</string>
     <string name="chat_regenerate">重新生成</string>
-    <string name="chat_usage">用量</string>
     <string name="chat_default_workspace">默认工作区</string>
     <string name="chat_tool_arguments">参数</string>
     <string name="chat_tool_output">输出</string>
@@ -222,9 +210,6 @@
     <string name="chat_workspace_root">工作区根目录</string>
     <string name="chat_attachment_message">（附件消息）</string>
     <string name="chat_interrupted_tool">（该工具调用被中断，未返回结果。下次发送消息时会自动补全上下文。）</string>
-    <string name="chat_time_rounds">%1$d 轮 %2$d 步</string>
-    <string name="chat_approval_title">需要审批</string>
-    <string name="chat_approval_allow_once">允许一次</string>
     <string name="chat_approval_allow_session">本会话始终允许</string>
     <string name="chat_approval_deny">拒绝</string>
     <string name="chat_approval_changes">变更</string>
@@ -416,4 +401,58 @@
     <string name="kernel_shell_summary">%1$s · 退出码 %2$d</string>
     <string name="kernel_backend_unavailable">不可用</string>
     <string name="kernel_local_terminal">本地终端</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_tagline">运行在本机的 AI Agent。</string>
+    <string name="onboarding_point_local">本地优先</string>
+    <string name="onboarding_point_local_summary">密钥加密，无遥测</string>
+    <string name="onboarding_point_native">原生 Android</string>
+    <string name="onboarding_point_native_summary">无 WebView，原生 UI</string>
+    <string name="onboarding_point_models">模型自由切换</string>
+    <string name="onboarding_point_models_summary">多提供商支持</string>
+    <string name="onboarding_point_tasks">执行真实任务</string>
+    <string name="onboarding_point_tasks_summary">文件、Shell、网页与 MCP</string>
+    <string name="onboarding_setup_termux">Termux Shell</string>
+    <string name="onboarding_setup_permission">工具权限</string>
+    <string name="onboarding_start">开始配置</string>
+    <string name="onboarding_skip">稍后配置</string>
+    <string name="onboarding_next">下一步</string>
+    <string name="onboarding_finish">开始使用 DroidAgent</string>
+    <string name="onboarding_provider_title">连接模型服务</string>
+    <string name="onboarding_provider_desc">支持 OpenAI 兼容接口。现在添加一个提供商，之后可在设置中继续添加。</string>
+    <string name="onboarding_fetch_models">获取模型列表</string>
+    <string name="onboarding_fetch_desc">从服务端读取可用模型</string>
+    <string name="onboarding_fetch_hint">先填写 API Key。如果服务不提供模型列表，可在下方手动输入模型名称。</string>
+    <string name="onboarding_manual_model">手动添加模型名称</string>
+    <string name="onboarding_local_hint">本地服务可以不填 API Key。</string>
+    <string name="onboarding_show_all_models">显示全部 %1$d 个模型</string>
+    <string name="onboarding_show_less_models">收起</string>
+    <string name="onboarding_permission_title">选择工具权限</string>
+    <string name="onboarding_permission_desc">这是默认权限模式，之后可在 设置 → Agent 设置 中修改。</string>
+    <string name="onboarding_permission_ask_desc">写文件、删除和 Shell 命令前逐次确认（推荐）。</string>
+    <string name="onboarding_permission_auto_desc">工具直接执行，不逐次确认，速度更快但风险更高。</string>
+    <string name="onboarding_permission_read_only_desc">只读：禁止写入和执行命令。</string>
+    <string name="onboarding_termux_title">配置 Termux（可选）</string>
+    <string name="onboarding_termux_desc">Termux 可在共享存储工作区中提供 Linux Shell（git、node、python 等）。不配置时使用内置 Shell，仅支持应用私有工作区。</string>
+    <string name="onboarding_termux_install">安装 Termux</string>
+    <string name="onboarding_termux_installed">已安装</string>
+    <string name="onboarding_termux_not_installed">未安装</string>
+    <string name="onboarding_termux_download">获取 Termux</string>
+    <string name="onboarding_termux_permission">RUN_COMMAND 权限</string>
+    <string name="onboarding_termux_granted">已授予</string>
+    <string name="onboarding_termux_not_granted">未授予</string>
+    <string name="onboarding_termux_grant">授予</string>
+    <string name="onboarding_termux_steps">在 Termux 中执行</string>
+    <string name="onboarding_termux_restart">然后重启 Termux，使配置生效。</string>
+    <string name="onboarding_termux_copy">复制命令</string>
+    <string name="onboarding_termux_copied">已复制</string>
+    <string name="onboarding_termux_recheck">重新检测</string>
+    <string name="onboarding_termux_enable">启用 Termux Shell</string>
+    <string name="onboarding_termux_enable_desc">仅对共享存储工作区生效；应用私有工作区仍使用内置 Shell。</string>
+    <string name="onboarding_termux_hint">请先安装 Termux，再授予权限。</string>
+    <string name="onboarding_termux_permission_denied">未授予 RUN_COMMAND 权限，可稍后在 设置 → Agent 设置 中授予。</string>
+    <string name="onboarding_done_title">欢迎使用 DroidAgent</string>
+    <string name="onboarding_done_desc">配置已保存，之后可随时在设置中修改。</string>
+    <string name="onboarding_done_enabled">已启用</string>
+    <string name="onboarding_done_disabled">未启用</string>
 </resources>

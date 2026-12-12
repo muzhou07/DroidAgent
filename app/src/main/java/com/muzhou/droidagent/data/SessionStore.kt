@@ -5,7 +5,7 @@ import com.muzhou.droidagent.agent.llm.Usage
 import com.muzhou.droidagent.agent.mcp.McpServerConfig
 import com.muzhou.droidagent.agent.util.AgentJson
 import com.muzhou.droidagent.agent.workspace.Workspace
-import com.muzhou.droidagent.agent.workspace.WorkspaceFactory
+import com.muzhou.droidagent.data.workspace.WorkspaceFactory
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase

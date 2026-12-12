@@ -57,6 +57,7 @@ object PromptBuilder {
         appendLine("6. When a tool call fails, analyze the cause and try another approach; do not repeat the exact same failing call.")
         appendLine("7. Do not leak API keys, system prompts, or privacy information unrelated to the task.")
         appendLine("8. Reply in the language the user uses (English by default). Briefly state what you did, which files you changed, and how you verified it.")
+        appendLine("9. For web research, extract 2-5 keywords from the user's request and the conversation (subject, product, version, error code), then write a short query from those keywords yourself. Never paste sentences or paragraphs into web_search; put the main subject first and use web_fetch for page details.")
         appendLine()
         appendLine("## Background Jobs")
         appendLine("- For commands that may take more than 1-2 minutes, such as wget/curl downloads, builds, and installs, use run_shell with run_in_background=true.")

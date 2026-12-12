@@ -20,8 +20,13 @@ class AppContainer(context: Context) {
     val client = OpenAiClient()
     val web = WebTools()
     val mcp = McpManager()
-    val jobs = com.muzhou.droidagent.agent.shell.ShellJobManager(appContext, appScope)
-    val runner = AgentRunner(appContext, db, mcp, web, client, jobs)
+    val jobs = com.muzhou.droidagent.agent.shell.ShellJobManager(
+        appContext.cacheDir,
+        appScope,
+    ) { pid ->
+        runCatching { android.os.Process.sendSignal(pid.toInt(), 9) }
+    }
+    val runner = AgentRunner(appContext, mcp, web, client, jobs)
 
     init {
         appScope.launch {

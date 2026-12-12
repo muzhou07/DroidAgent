@@ -11,7 +11,7 @@ import com.muzhou.droidagent.ui.components.MiuixDropdownMenu
 import com.muzhou.droidagent.ui.components.MiuixMenuItem
 import com.muzhou.droidagent.ui.components.MiuixMenuPlacement
 import com.muzhou.droidagent.ui.markdown.MarkdownText
-import com.muzhou.droidagent.ui.settings.ModelPickerDialog
+import com.muzhou.droidagent.ui.settings.model.ModelPickerDialog
 import com.muzhou.droidagent.ui.theme.DsTheme
 import com.muzhou.droidagent.ui.workspaceDisplayName
 import android.net.Uri

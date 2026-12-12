@@ -2,7 +2,9 @@ package com.muzhou.droidagent.ui
 
 import com.muzhou.droidagent.data.AppContainer
 import com.muzhou.droidagent.data.ThemeMode
+import com.muzhou.droidagent.data.shouldShowOnboarding
 import com.muzhou.droidagent.R
+import com.muzhou.droidagent.ui.onboarding.OnboardingScreen
 import com.muzhou.droidagent.ui.chat.ChatScreen
 import com.muzhou.droidagent.ui.chat.ChatViewModel
 import com.muzhou.droidagent.ui.drawer.SessionDrawer
@@ -13,6 +15,7 @@ import com.muzhou.droidagent.ui.settings.SettingsScreen
 import com.muzhou.droidagent.ui.settings.SettingsViewModel
 import com.muzhou.droidagent.ui.terminal.TerminalScreen
 import com.muzhou.droidagent.ui.theme.DroidAgentTheme
+import com.muzhou.droidagent.ui.theme.DsTheme
 import com.muzhou.droidagent.ui.workspace.WorkspaceSheet
 import android.net.Uri
 import androidx.compose.animation.AnimatedContentTransitionScope
@@ -21,6 +24,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -62,9 +66,28 @@ fun DroidAgentRoot(container: AppContainer) {
     val chatViewModel: ChatViewModel = viewModel(factory = ChatViewModel.factory(container))
     val settingsViewModel: SettingsViewModel = viewModel(factory = SettingsViewModel.factory(container))
     val state by chatViewModel.state.collectAsStateWithLifecycle()
+    val onboardingDone by container.settings.onboardingDone.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     DroidAgentTheme(mode = state.settings.theme) {
+        if (onboardingDone == null) {
+            Box(Modifier.fillMaxSize().background(DsTheme.colors.background))
+            return@DroidAgentTheme
+        }
+        if (onboardingDone == false && shouldShowOnboarding(state.settings, done = false)) {
+            OnboardingScreen(
+                settings = state.settings,
+                onSave = { settingsViewModel.saveSettings(it, immediate = true) },
+                onSkip = {
+                    settingsViewModel.saveSettings(
+                        state.settings.copy(onboardingDone = true),
+                        immediate = true,
+                    )
+                },
+            )
+            return@DroidAgentTheme
+        }
+
         val navController = rememberNavController()
         val drawerState = rememberDrawerState(DrawerValue.Closed)
         val scope = rememberCoroutineScope()

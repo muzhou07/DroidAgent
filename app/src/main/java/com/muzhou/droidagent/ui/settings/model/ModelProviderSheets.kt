@@ -1,4 +1,4 @@
-package com.muzhou.droidagent.ui.settings
+package com.muzhou.droidagent.ui.settings.model
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border

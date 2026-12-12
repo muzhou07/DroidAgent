@@ -2,7 +2,7 @@ package com.muzhou.droidagent.provider
 
 import com.muzhou.droidagent.BuildConfig
 import com.muzhou.droidagent.R
-import com.muzhou.droidagent.agent.workspace.WorkspaceFactory
+import com.muzhou.droidagent.data.workspace.WorkspaceFactory
 import com.muzhou.droidagent.agent.workspace.absoluteFile
 import android.database.Cursor
 import android.database.MatrixCursor
@@ -22,6 +22,14 @@ import java.util.Locale
  * 只暴露 filesDir/workspaces/default，且仅供持有 MANAGE_DOCUMENTS 的系统文件应用访问。
  */
 class WorkspaceDocumentsProvider : DocumentsProvider() {
+    private val root: File by lazy {
+        val ctx = requireNotNull(context) { "DocumentsProvider is not attached" }
+        val path = WorkspaceFactory.defaultWorkspace(ctx).path
+            ?: throw IllegalStateException("Default workspace has no path")
+        File(path)
+    }
+    private val canonicalRoot: File by lazy { root.canonicalFile }
+
     private val rootColumns = arrayOf(
         Root.COLUMN_ROOT_ID,
         Root.COLUMN_DOCUMENT_ID,
@@ -45,7 +53,7 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
 
     override fun queryRoots(projection: Array<out String>?): Cursor {
         val cursor = MatrixCursor(rootColumns)
-        val root = runCatching { rootDir() }.getOrNull() ?: return cursor
+        val dir = runCatching { root }.getOrNull() ?: return cursor
         val row = cursor.newRow()
         row.add(Root.COLUMN_ROOT_ID, ROOT_ID)
         row.add(Root.COLUMN_DOCUMENT_ID, ROOT_DOCUMENT_ID)
@@ -56,7 +64,7 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
             Root.COLUMN_FLAGS,
             Root.FLAG_LOCAL_ONLY or Root.FLAG_SUPPORTS_CREATE or Root.FLAG_SUPPORTS_IS_CHILD,
         )
-        row.add(Root.COLUMN_AVAILABLE_BYTES, root.usableSpace)
+        row.add(Root.COLUMN_AVAILABLE_BYTES, dir.usableSpace)
         return cursor
     }
 
@@ -150,19 +158,12 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
         }.getOrDefault(false)
     }
 
-    private fun rootDir(): File {
-        val path = WorkspaceFactory.defaultWorkspace(context ?: throw FileNotFoundException())
-            .path ?: throw FileNotFoundException()
-        return File(path)
-    }
-
     private fun rootTitle(): String {
         val name = context?.getString(R.string.app_name).orEmpty()
         return if (BuildConfig.DEBUG) "$name Debug" else name
     }
 
     private fun fileFor(documentId: String): File {
-        val root = rootDir()
         if (documentId == ROOT_DOCUMENT_ID) return root
         val prefix = "$ROOT_DOCUMENT_ID/"
         if (!documentId.startsWith(prefix)) throw FileNotFoundException(documentId)
@@ -175,10 +176,9 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
     }
 
     private fun documentId(file: File): String {
-        val root = rootDir().canonicalFile
         val target = file.canonicalFile
-        if (target.path == root.path) return ROOT_DOCUMENT_ID
-        val prefix = root.path + File.separator
+        if (target.path == canonicalRoot.path) return ROOT_DOCUMENT_ID
+        val prefix = canonicalRoot.path + File.separator
         if (!target.path.startsWith(prefix)) throw FileNotFoundException(file.path)
         val relative = target.path.removePrefix(prefix).replace(File.separatorChar, '/')
         return "$ROOT_DOCUMENT_ID/$relative"

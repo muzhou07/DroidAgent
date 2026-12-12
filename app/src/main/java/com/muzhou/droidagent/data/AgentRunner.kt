@@ -12,7 +12,7 @@ import com.muzhou.droidagent.agent.WorkspaceInfo
 import com.muzhou.droidagent.agent.llm.ChatMessage
 import com.muzhou.droidagent.agent.llm.OpenAiClient
 import com.muzhou.droidagent.agent.mcp.McpManager
-import com.muzhou.droidagent.agent.shell.ShellProvider
+import com.muzhou.droidagent.data.shell.ShellProvider
 import com.muzhou.droidagent.agent.tool.ApprovalDecision
 import com.muzhou.droidagent.agent.tool.ApprovalHandler
 import com.muzhou.droidagent.agent.tool.DeleteFileTool
@@ -36,12 +36,11 @@ import com.muzhou.droidagent.agent.tool.WebSearchTool
 import com.muzhou.droidagent.agent.tool.WriteFileTool
 import com.muzhou.droidagent.agent.web.WebTools
 import com.muzhou.droidagent.agent.workspace.Workspace
-import com.muzhou.droidagent.agent.workspace.WorkspaceFactory
+import com.muzhou.droidagent.data.workspace.WorkspaceFactory
 import android.content.Context
 
 class AgentRunner(
     private val context: Context,
-    private val db: SessionStore,
     private val mcp: McpManager,
     private val web: WebTools,
     private val client: OpenAiClient,
@@ -164,7 +163,6 @@ class AgentRunner(
             shellAvailable = !mutatingBlocked && shell?.available == true,
         )
         val toolContext = ToolContext(
-            context = context,
             workspace = workspace,
             vfs = vfs,
             shell = shell,

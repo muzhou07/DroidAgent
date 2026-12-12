@@ -13,7 +13,7 @@ DroidAgent 是一个运行在 Android 上的开源 AI Agent。应用使用 Kotli
 - **作者**：[muzhou07](https://github.com/muzhou07)
 - **仓库**：[muzhou07/DroidAgent](https://github.com/muzhou07/DroidAgent)
 - **包名**：`com.muzhou.droidagent`
-- **版本**：`1.3.1`
+- **版本**：`1.4.0`
 - **系统要求**：Android 8.0（API 26）及以上
 - **许可**：MIT
 
@@ -37,6 +37,14 @@ DroidAgent 是一个运行在 Android 上的开源 AI Agent。应用使用 Kotli
 | --- | --- |
 | ![语言](docs/screenshots/language.png) | ![Agent 设置](docs/screenshots/agent.png) |
 
+| 首次启动 | 模型配置 |
+| --- | --- |
+| ![首次启动](docs/screenshots/onboarding.png) | ![模型配置](docs/screenshots/onboarding-model.png) |
+
+| Termux 配置（可选） | 配置完成 |
+| --- | --- |
+| ![Termux 配置](docs/screenshots/onboarding-termux.png) | ![配置完成](docs/screenshots/onboarding-done.png) |
+
 截图用于展示界面，实际布局与版本信息以安装包为准。
 
 ## 功能
@@ -51,6 +59,7 @@ DroidAgent 是一个运行在 Android 上的开源 AI Agent。应用使用 Kotli
 - 重新生成、停止生成、复制回答。
 - 思考强度 None / Low / High / Max（默认 High），可在设置与输入区切换，通过 `reasoning_effort` 发送。
 - 输入区模型切换：从已启用提供商及其模型中选择，点「完成」后生效。
+- 首次启动进入引导页：连接提供商并选择模型、可选配置 Termux（安装状态、RUN_COMMAND 权限、可复制的配置命令）、选择默认权限模式，最后进入完成页；可跳过，不影响进入对话；已有可用配置的旧版本用户不会看到。
 - 多提供商与多模型：每个提供商保存名称、Base URL、API Key 与任意数量模型；名称必填且唯一（默认按域名生成，如 Deepseek），Base URL 缺少协议时自动补 `https://`，HTTPS 失败自动回退 HTTP。模型列表从 `GET /models` 拉取，可刷新，也可手动添加。多个提供商可同时启用；模型选择弹窗只列出已启用且有模型的提供商，状态点为绿色（连接正常）、红色（连接失败）、灰色（已关闭）。允许关闭最后一个已启用提供商；没有可用模型时明确显示，不再沿用旧模型；旧的单提供商配置会自动迁移。
 - Plan / Action 模式切换：Plan 只进行分析、阅读、搜索与规划，运行期不注册写入与命令工具；Action 执行完整任务。输入区图标位于思考强度左侧，设置 → Agent 设置中也可切换。
 - 思考过程默认折叠；当前推理自动展开，支持同时展开多个思考块。
@@ -58,7 +67,7 @@ DroidAgent 是一个运行在 Android 上的开源 AI Agent。应用使用 Kotli
 - 请求超时与 12 分钟无活动自动停止，避免长任务卡死。
 - 每轮显示 Token 与耗时；输入框下方显示轮数、步数、tok/s、缓存命中与上下文占用。
 - 附件支持图片（data URL）与文本/代码文件。
-- 网页搜索优先 Tavily，未配置 Key 时回退 Bing / DuckDuckGo；网页抓取支持重试、重定向、编码识别与正文提取。
+- 网页搜索优先 Tavily，未配置 Key 时回退 Bing / DuckDuckGo；搜索词由模型从对话中提取关键词后自行构造，段落级长查询会被拒绝并要求重试，结果按关键词重合度去重排序并限制摘要长度，避免长网页正文淹没上下文；网页抓取支持重试、重定向、编码识别与正文提取。
 - Markdown 渲染支持标题、列表、引用、表格、链接、行内代码与代码高亮。
 - 接近上下文窗口时自动生成摘要，保留最近消息。
 - 长会话使用 SQLite WAL、事务写入与后台建项；冷启动无需逐会话统计。
@@ -141,19 +150,23 @@ DroidAgent 是一个运行在 Android 上的开源 AI Agent。应用使用 Kotli
 ```
 app/                     Android UI 与应用层
   ui/chat                聊天、输入区、审批面板、工具卡片
+  ui/onboarding          首次启动引导：提供商、模型、Termux、权限、完成页
   ui/markdown            Markdown 渲染与代码高亮
-  ui/settings            设置主页与子页
+  ui/settings            设置骨架、路由与功能子页
   ui/files, ui/terminal  文件管理器、编辑器、终端
   ui/drawer              侧栏会话树
   ui/workspace           工作区选择与创建
   data                   设置、加密、SQLite 会话存储、AgentRunner
+  data/workspace         Android SAF 文件系统与工作区工厂
+  data/shell             内置 Shell / Termux 实现
 
-agent/                   Android Library，可独立复用
+agent/                   纯 Kotlin/JVM 库，无 Android 依赖
   llm                    OpenAI 兼容客户端（SSE、工具调用、reasoning）
   agent                  Agent Loop、提示词、上下文压缩、Token 估算
+  history                历史清洗（Loop 与 UI 共用）
   tool                   工具接口与内置工具
-  workspace              VFS 抽象：本地文件系统 / SAF
-  shell                  内置 Shell / Termux
+  workspace              VFS 接口与本地文件系统
+  shell                  Shell 接口、进程树工具、后台任务
   mcp                    Streamable HTTP 客户端与管理器
   web                    搜索与网页抓取
 ```
@@ -215,7 +228,7 @@ wsl -e bash -lc 'export JAVA_HOME=/path/to/jdk17; \
 ### 测试
 
 ```bash
-./gradlew :agent:testDebugUnitTest :app:testDebugUnitTest
+./gradlew :agent:test :app:testDebugUnitTest
 ```
 
 当前测试覆盖：
@@ -276,7 +289,7 @@ wsl -e bash -lc 'export JAVA_HOME=/path/to/jdk17; \
 
 - [AGENTS.md](AGENTS.md)：开发指南、代码结构、约束与发布流程。
 - [SECURITY.md](SECURITY.md)：安全策略、漏洞报告与已知风险。
-- [docs/RELEASE_NOTES_v1.3.1.md](docs/RELEASE_NOTES_v1.3.1.md)：v1.3.1 发布说明。
+- [docs/RELEASE_NOTES_v1.4.0.md](docs/RELEASE_NOTES_v1.4.0.md)：v1.4.0 发布说明。
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)：第三方许可。
 
 ## 上游与致谢

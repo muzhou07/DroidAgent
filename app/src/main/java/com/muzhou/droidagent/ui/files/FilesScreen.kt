@@ -3,7 +3,7 @@ package com.muzhou.droidagent.ui.files
 import com.muzhou.droidagent.agent.workspace.FsEntry
 import com.muzhou.droidagent.agent.workspace.VfsException
 import com.muzhou.droidagent.agent.workspace.Workspace
-import com.muzhou.droidagent.agent.workspace.WorkspaceFactory
+import com.muzhou.droidagent.data.workspace.WorkspaceFactory
 import com.muzhou.droidagent.agent.util.formatBytes
 import com.muzhou.droidagent.R
 import com.muzhou.droidagent.ui.components.CircleBackButton
@@ -327,6 +327,8 @@ fun FileEditorScreen(
     var savedAt by remember { mutableStateOf<Long?>(null) }
     var saving by remember { mutableStateOf(false) }
     val dirty = content != original
+    val lineCount = remember(content) { content.lines().size }
+    val contentSize = remember(content) { content.toByteArray().size.toLong() }
 
     LaunchedEffect(vfs, path) {
         loading = true
@@ -453,8 +455,8 @@ fun FileEditorScreen(
                 Text(
                     stringResource(
                         R.string.files_lines,
-                        content.lines().size,
-                        formatBytes(content.toByteArray().size.toLong()),
+                        lineCount,
+                        formatBytes(contentSize),
                     ),
                     fontSize = 10.sp,
                     color = colors.textTertiary,
