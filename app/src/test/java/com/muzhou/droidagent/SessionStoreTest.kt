@@ -1,0 +1,135 @@
+package com.muzhou.droidagent
+
+import android.app.Application
+import android.content.Context
+import com.muzhou.droidagent.agent.llm.ChatMessage
+import com.muzhou.droidagent.agent.mcp.McpServerConfig
+import com.muzhou.droidagent.data.SessionStore
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class SessionStoreTest {
+    private lateinit var context: Context
+    private lateinit var store: SessionStore
+
+    @Before
+    fun setUp() {
+        context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("droidagent.db")
+        store = SessionStore(context)
+    }
+
+    @After
+    fun tearDown() {
+        store.close()
+        context.deleteDatabase("droidagent.db")
+    }
+
+    @Test
+    fun defaultWorkspaceAndSessionLifecycle() {
+        val workspace = store.ensureDefaultWorkspace()
+        assertEquals("default", workspace.id)
+
+        val session = store.createSession("测试会话", workspace.id)
+        assertEquals(listOf(session.id), store.listSessions().map { it.id })
+
+        store.updateSessionTitle(session.id, "新标题")
+        assertEquals("新标题", store.getSession(session.id)?.title)
+
+        store.deleteSession(session.id)
+        assertTrue(store.listSessions().isEmpty())
+    }
+
+    @Test
+    fun messagesKeepOrderAndSearchFindsContent() {
+        val workspace = store.ensureDefaultWorkspace()
+        val session = store.createSession("Kotlin", workspace.id)
+
+        store.appendMessage(session.id, ChatMessage.user("如何取消协程？"))
+        store.appendMessage(session.id, ChatMessage.assistant("使用 job.cancel()"))
+
+        val messages = store.listMessages(session.id)
+        assertEquals(listOf("user", "assistant"), messages.map { it.message.role })
+        assertEquals(listOf(1, 2), messages.map { it.seq })
+        assertEquals(1, store.lastUserSeq(session.id))
+
+        assertEquals(1, store.searchSessions("Kotlin").size)
+        val hit = store.searchSessions("job.cancel").single()
+        assertTrue("搜索片段应包含关键词：${hit.snippet}", hit.snippet?.contains("job.cancel") == true)
+    }
+
+    @Test
+    fun mcpHeadersAreNotStoredAsPlaintext() {
+        store.saveMcpServer(
+            McpServerConfig(
+                id = "mcp_test",
+                name = "Test",
+                url = "https://example.com/mcp",
+                headers = mapOf("Authorization" to "Bearer test-secret"),
+            ),
+        )
+
+        val raw = store.readableDatabase.query(
+            "mcp_servers",
+            arrayOf("raw"),
+            null,
+            null,
+            null,
+            null,
+            null,
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else "" }
+
+        assertFalse("MCP 请求头不应以明文落库", raw.contains("Bearer test-secret"))
+        assertEquals(1, store.listMcpServers().size)
+    }
+
+    @Test
+    fun upgradesVersion3AndBackfillsSearchText() {
+        store.close()
+        context.deleteDatabase("droidagent.db")
+
+        val legacy = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(
+            context.getDatabasePath("droidagent.db"),
+            null,
+        )
+        legacy.execSQL(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, " +
+                "workspace_id TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+        )
+        legacy.execSQL(
+            "CREATE TABLE messages (id TEXT PRIMARY KEY NOT NULL, session_id TEXT NOT NULL, " +
+                "seq INTEGER NOT NULL, role TEXT NOT NULL, raw TEXT NOT NULL, created_at INTEGER NOT NULL, " +
+                "usage TEXT, elapsed_ms INTEGER NOT NULL DEFAULT 0, first_token_ms INTEGER NOT NULL DEFAULT 0)",
+        )
+        legacy.execSQL(
+            "INSERT INTO sessions (id, title, workspace_id, created_at, updated_at) VALUES (?,?,?,?,?)",
+            arrayOf("s1", "旧会话", "default", 1L, 1L),
+        )
+        val raw = com.muzhou.droidagent.agent.util.AgentJson.json.encodeToString(
+            ChatMessage.serializer(),
+            ChatMessage.user("旧消息关键词"),
+        )
+        legacy.execSQL(
+            "INSERT INTO messages (id, session_id, seq, role, raw, created_at) VALUES (?,?,?,?,?,?)",
+            arrayOf("m1", "s1", 1, "user", raw, 1L),
+        )
+        legacy.version = 3
+        legacy.close()
+
+        store = SessionStore(context)
+
+        val hit = store.searchSessions("关键词").single()
+        assertTrue("升级后应能搜索旧消息：${hit.snippet}", hit.snippet?.contains("关键词") == true)
+        assertEquals(1, store.listMessages("s1").size)
+    }
+}

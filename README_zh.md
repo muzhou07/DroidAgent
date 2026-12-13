@@ -13,7 +13,7 @@ DroidAgent 是一个运行在 Android 上的开源 AI Agent。应用使用 Kotli
 - **作者**：[muzhou07](https://github.com/muzhou07)
 - **仓库**：[muzhou07/DroidAgent](https://github.com/muzhou07/DroidAgent)
 - **包名**：`com.muzhou.droidagent`
-- **版本**：`1.4.0`
+- **版本**：`1.4.1`
 - **系统要求**：Android 8.0（API 26）及以上
 - **许可**：MIT
 
@@ -289,7 +289,7 @@ wsl -e bash -lc 'export JAVA_HOME=/path/to/jdk17; \
 
 - [AGENTS.md](AGENTS.md)：开发指南、代码结构、约束与发布流程。
 - [SECURITY.md](SECURITY.md)：安全策略、漏洞报告与已知风险。
-- [docs/RELEASE_NOTES_v1.4.0.md](docs/RELEASE_NOTES_v1.4.0.md)：v1.4.0 发布说明。
+- [docs/RELEASE_NOTES_v1.4.1.md](docs/RELEASE_NOTES_v1.4.1.md)：v1.4.1 发布说明。
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)：第三方许可。
 
 ## 上游与致谢

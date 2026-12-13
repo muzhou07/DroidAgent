@@ -22,7 +22,7 @@ DroidAgent 只做一件事：把 AI Agent 以原生 Android 应用的方式做�
 
 - **形态**：原生 Android 应用，Kotlin + Jetpack Compose，不使用 Node、WebView、React Native。
 - **包名**：`com.muzhou.droidagent`；Debug 变体为 `com.muzhou.droidagent.debug`。
-- **版本**：`1.4.0`（versionCode 7）。
+- **版本**：`1.4.1`（versionCode 8）。
 - **SDK**：`minSdk 26`、`targetSdk 35`、`compileSdk 35`。
 - **工具链**：JDK 17、Gradle 8.9、AGP 8.7.3、Kotlin 2.0.21。
 - **模块**：
@@ -84,7 +84,7 @@ app/src/main/java/com/muzhou/droidagent/
 ### 关键数据
 
 - DataStore：`droidagent_settings`，包含 `api_key`、`tavily_key`、`extra_headers`、`agent_mode`、`last_workspace_id`、`onboarding_done` 等。
-- SQLite：`droidagent.db`，当前 `DB_VERSION = 3`，启用 WAL。
+- SQLite：`droidagent.db`，当前 `DB_VERSION = 4`，启用 WAL。
 - 表：`sessions`、`messages`、`workspaces`、`mcp_servers`。
 - 密钥：`SecretCrypto` 使用 Android Keystore（AES/GCM，别名 `droidagent_secret_key_v1`），存储格式 `v1:<Base64(IV+密文)>`。
 
@@ -227,7 +227,7 @@ keyPassword=******
 ### 发布检查
 1. 更新 `README.md`（英文主文档）与 `README_zh.md`（中文）的功能、限制与测试覆盖。
 2. 更新 `SECURITY.md`（安全相关改动）。
-3. 更新 `docs/RELEASE_NOTES_v1.4.0.md`（用户可见改动、产物、签名指纹）。
+3. 更新 `docs/RELEASE_NOTES_v1.4.1.md`（用户可见改动、产物、签名指纹）。
 4. 更新 `THIRD_PARTY_NOTICES.md`（新增依赖/参考项目）。
 5. 更新截图（UI 改动）。
 6. 确认 `git status` 不包含密钥、APK、日志、数据库。
@@ -252,7 +252,7 @@ keyPassword=******
 - `README.md`：英文主文档（功能、构建、测试、限制、用法）
 - `README_zh.md`：中文版 README，与英文版保持同步
 - `SECURITY.md`：安全设计、已知风险、报告渠道
-- `docs/RELEASE_NOTES_v1.4.0.md`：版本说明与产物
+- `docs/RELEASE_NOTES_v1.4.1.md`：版本说明与产物
 - `THIRD_PARTY_NOTICES.md`：依赖与参考项目
 - `AGENTS.md`：开发流程、约束、命令
 - `docs/screenshots/`：UI 变化

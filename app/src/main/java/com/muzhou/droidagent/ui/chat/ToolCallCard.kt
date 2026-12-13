@@ -25,14 +25,17 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.List
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.CircularProgressIndicator
@@ -240,6 +243,9 @@ private fun displayName(name: String): String = when {
         "web_fetch" -> stringResource(R.string.tool_web_fetch)
         "todo_write" -> stringResource(R.string.tool_todo_write)
         "task" -> stringResource(R.string.tool_task)
+        "job_list" -> stringResource(R.string.tool_job_list)
+        "job_output" -> stringResource(R.string.tool_job_output)
+        "job_kill" -> stringResource(R.string.tool_job_kill)
         else -> name
     }
 }
@@ -255,6 +261,10 @@ private fun toolIcon(name: String): ImageVector = when {
         "web_search", "web_fetch" -> Icons.Outlined.Language
         "todo_write" -> Icons.Outlined.Checklist
         "task" -> Icons.Outlined.AccountTree
+        "delete_file" -> Icons.Outlined.Delete
+        "job_list" -> Icons.Outlined.List
+        "job_output" -> Icons.Outlined.Description
+        "job_kill" -> Icons.Outlined.Cancel
         else -> Icons.Outlined.Build
     }
 }
@@ -275,6 +285,7 @@ private fun toolSubtitle(call: UiToolCall): String {
         "web_fetch" -> value("url").orEmpty()
         "web_search" -> value("query").orEmpty()
         "task" -> value("description").orEmpty()
+        "job_output", "job_kill" -> value("id")?.let { "job: $it" }.orEmpty()
         else -> (args["path"] as? JsonPrimitive)?.contentOrNull
             ?: (args["command"] as? JsonPrimitive)?.contentOrNull
             ?: ""

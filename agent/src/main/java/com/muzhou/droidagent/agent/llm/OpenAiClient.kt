@@ -37,13 +37,29 @@ class LlmException(message: String, cause: Throwable? = null) : Exception(messag
  * 极简但健壮的 OpenAI 兼容 Chat Completions 客户端。
  * 支持 SSE 流式、非流式、工具调用增量、reasoning_content。
  */
-class OpenAiClient(
-    private val httpClient: OkHttpClient = defaultClient(),
-) {
+interface LlmClient {
     suspend fun streamChat(
         config: LlmConfig,
         messages: List<ChatMessage>,
         tools: List<ToolDefinition> = emptyList(),
+        onEvent: suspend (LlmEvent) -> Unit,
+    )
+
+    suspend fun complete(
+        config: LlmConfig,
+        messages: List<ChatMessage>,
+        maxTokens: Int = 1500,
+        temperature: Double = 0.2,
+    ): String
+}
+
+class OpenAiClient(
+    private val httpClient: OkHttpClient = defaultClient(),
+) : LlmClient {
+    override suspend fun streamChat(
+        config: LlmConfig,
+        messages: List<ChatMessage>,
+        tools: List<ToolDefinition>,
         onEvent: suspend (LlmEvent) -> Unit,
     ) = withContext(Dispatchers.IO) {
         var emitted = false
@@ -176,11 +192,11 @@ class OpenAiClient(
         }
     }
 
-    suspend fun complete(
+    override suspend fun complete(
         config: LlmConfig,
         messages: List<ChatMessage>,
-        maxTokens: Int = 1500,
-        temperature: Double = 0.2,
+        maxTokens: Int,
+        temperature: Double,
     ): String = withContext(Dispatchers.IO) {
         val normalized = config.copy(baseUrl = normalizeBaseUrl(config.baseUrl))
         try {

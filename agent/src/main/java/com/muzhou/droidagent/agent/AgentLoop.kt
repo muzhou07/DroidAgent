@@ -3,7 +3,7 @@ package com.muzhou.droidagent.agent
 import com.muzhou.droidagent.agent.history.HistorySanitizer
 import com.muzhou.droidagent.agent.llm.ChatMessage
 import com.muzhou.droidagent.agent.llm.LlmEvent
-import com.muzhou.droidagent.agent.llm.OpenAiClient
+import com.muzhou.droidagent.agent.llm.LlmClient
 import com.muzhou.droidagent.agent.llm.ToolCall
 import com.muzhou.droidagent.agent.llm.FunctionCall
 import com.muzhou.droidagent.agent.llm.Usage
@@ -63,7 +63,7 @@ class ToolCallAccumulator {
 }
 
 class AgentLoop(
-    private val client: OpenAiClient,
+    private val client: LlmClient,
     private val registry: ToolRegistry,
     private val toolContext: ToolContext,
     private val workspaceInfo: WorkspaceInfo,

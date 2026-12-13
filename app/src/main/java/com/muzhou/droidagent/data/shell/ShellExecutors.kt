@@ -62,9 +62,10 @@ class LocalShellExecutor(
             }
             null
         }.getOrNull()
-        val stdout = StringBuilder()
-        val stderr = StringBuilder()
-        fun pump(source: java.io.InputStream, target: StringBuilder) {
+        // StringBuffer: pump 线程可能在 join 超时后仍存活，主线程读取时必须线程安全。
+        val stdout = StringBuffer()
+        val stderr = StringBuffer()
+        fun pump(source: java.io.InputStream, target: StringBuffer) {
             runCatching {
                 source.bufferedReader().useLines { lines ->
                     lines.forEach { line ->

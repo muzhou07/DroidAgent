@@ -10,7 +10,7 @@ import com.muzhou.droidagent.agent.PromptBuilder
 import com.muzhou.droidagent.agent.TokenEstimator
 import com.muzhou.droidagent.agent.WorkspaceInfo
 import com.muzhou.droidagent.agent.llm.ChatMessage
-import com.muzhou.droidagent.agent.llm.OpenAiClient
+import com.muzhou.droidagent.agent.llm.LlmClient
 import com.muzhou.droidagent.agent.mcp.McpManager
 import com.muzhou.droidagent.data.shell.ShellProvider
 import com.muzhou.droidagent.agent.tool.ApprovalDecision
@@ -43,7 +43,7 @@ class AgentRunner(
     private val context: Context,
     private val mcp: McpManager,
     private val web: WebTools,
-    private val client: OpenAiClient,
+    private val client: LlmClient,
     private val jobs: com.muzhou.droidagent.agent.shell.ShellJobManager,
 ) {
     private data class Prepared(

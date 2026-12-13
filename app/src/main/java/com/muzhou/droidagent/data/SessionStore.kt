@@ -67,6 +67,7 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
                 seq INTEGER NOT NULL,
                 role TEXT NOT NULL,
                 raw TEXT NOT NULL,
+                search_text TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL,
                 usage TEXT,
                 elapsed_ms INTEGER NOT NULL DEFAULT 0,
@@ -105,7 +106,34 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
         if (oldVersion < 3) {
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC)")
         }
+        if (oldVersion < 4) {
+            // 旧版本用 json_extract 搜索，但 Android 自带 SQLite 并不保证启用 JSON1。
+            // 改为落库时写入纯文本 search_text，避免低版本设备查询直接抛异常。
+            db.execSQL("ALTER TABLE messages ADD COLUMN search_text TEXT NOT NULL DEFAULT ''")
+            backfillSearchText(db)
+        }
     }
+
+    private fun backfillSearchText(db: SQLiteDatabase) {
+        val updates = ArrayList<Pair<String, String>>()
+        db.rawQuery("SELECT id, raw FROM messages", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(0)
+                val message = runCatching {
+                    AgentJson.json.decodeFromString(ChatMessage.serializer(), cursor.getString(1))
+                }.getOrNull() ?: continue
+                updates.add(id to searchText(message))
+            }
+        }
+        updates.forEach { (id, text) ->
+            db.execSQL("UPDATE messages SET search_text = ? WHERE id = ?", arrayOf(text, id))
+        }
+    }
+
+    private fun searchText(message: ChatMessage): String =
+        listOf(message.plainText(), message.reasoningContent.orEmpty())
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
 
     fun ensureDefaultWorkspace(): Workspace = synchronized(lock) {
         val existing = findWorkspaceLocked("default")
@@ -168,13 +196,12 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
         readableDatabase.rawQuery(
             "SELECT s.id, s.title, m.raw FROM sessions s " +
                 "LEFT JOIN messages m ON m.id = (" +
-                "SELECT m2.id FROM messages m2 WHERE m2.session_id = s.id AND (" +
-                "instr(lower(COALESCE(json_extract(m2.raw, '\$.content'), '')), lower(?)) > 0 OR " +
-                "instr(lower(COALESCE(json_extract(m2.raw, '\$.reasoning_content'), '')), lower(?)) > 0" +
-                ") ORDER BY m2.seq DESC LIMIT 1) " +
+                "SELECT m2.id FROM messages m2 WHERE m2.session_id = s.id AND " +
+                "instr(lower(m2.search_text), lower(?)) > 0 " +
+                "ORDER BY m2.seq DESC LIMIT 1) " +
                 "WHERE instr(lower(s.title), lower(?)) > 0 OR m.raw IS NOT NULL " +
                 "ORDER BY s.updated_at DESC",
-            arrayOf(query, query, query),
+            arrayOf(query, query),
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val raw = if (cursor.isNull(2)) null else cursor.getString(2)
@@ -366,6 +393,7 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
                     put("seq", seq)
                     put("role", message.role)
                     put("raw", AgentJson.json.encodeToString(ChatMessage.serializer(), message))
+                    put("search_text", searchText(message))
                     put("created_at", createdAt)
                     put(
                         "usage",
@@ -612,6 +640,6 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
 
     companion object {
         private const val DB_NAME = "droidagent.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
     }
 }

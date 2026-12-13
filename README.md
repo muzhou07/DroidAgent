@@ -13,7 +13,7 @@ DroidAgent is an open-source AI agent that runs natively on Android. It is built
 - **Author**: [muzhou07](https://github.com/muzhou07)
 - **Repository**: [muzhou07/DroidAgent](https://github.com/muzhou07/DroidAgent)
 - **Package**: `com.muzhou.droidagent`
-- **Version**: `1.4.0`
+- **Version**: `1.4.1`
 - **Requirements**: Android 8.0 (API 26) and above
 - **License**: MIT
 
@@ -289,7 +289,7 @@ It connects on save, and tools appear as `mcp_<tool>` (for example `mcp_filesyst
 
 - [AGENTS.md](AGENTS.md): development guide, code structure, constraints, release process.
 - [SECURITY.md](SECURITY.md): security policy, vulnerability reporting, known risks.
-- [docs/RELEASE_NOTES_v1.4.0.md](docs/RELEASE_NOTES_v1.4.0.md): v1.4.0 release notes.
+- [docs/RELEASE_NOTES_v1.4.1.md](docs/RELEASE_NOTES_v1.4.1.md): v1.4.1 release notes.
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): third-party licenses.
 
 ## Upstream and credits
