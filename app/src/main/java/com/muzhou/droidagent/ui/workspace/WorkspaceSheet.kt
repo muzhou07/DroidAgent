@@ -4,6 +4,8 @@ import com.muzhou.droidagent.agent.workspace.Workspace
 import com.muzhou.droidagent.agent.workspace.WorkspaceKind
 import com.muzhou.droidagent.R
 import com.muzhou.droidagent.ui.chat.ChatUiState
+import com.muzhou.droidagent.ui.components.MiuixTextField
+import com.muzhou.droidagent.ui.components.MiuixWindowDialog
 import com.muzhou.droidagent.ui.theme.DsTheme
 import com.muzhou.droidagent.ui.workspaceDisplayName
 import android.content.Intent
@@ -35,15 +37,12 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.SdCard
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -191,39 +190,28 @@ fun WorkspaceSheet(
                 else context.getString(R.string.ws_new_external),
             )
         }
-        AlertDialog(
+        MiuixWindowDialog(
+            title = if (kind == CreateKind.LOCAL) {
+                stringResource(R.string.ws_new_local_title)
+            } else {
+                stringResource(R.string.ws_new_external_title)
+            },
+            confirmText = stringResource(R.string.ws_create),
+            confirmEnabled = name.isNotBlank(),
+            onConfirm = {
+                if (kind == CreateKind.LOCAL) onCreateLocal(name) else onCreateExternal(name)
+                createKind = null
+                onDismiss()
+            },
+            dismissText = stringResource(R.string.action_cancel),
             onDismissRequest = { createKind = null },
-            title = {
-                Text(
-                    if (kind == CreateKind.LOCAL) stringResource(R.string.ws_new_local_title)
-                    else stringResource(R.string.ws_new_external_title),
-                )
-            },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        singleLine = true,
-                        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, lineHeight = 15.sp),
-                        label = { Text(stringResource(R.string.ws_name)) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (kind == CreateKind.LOCAL) onCreateLocal(name) else onCreateExternal(name)
-                        createKind = null
-                        onDismiss()
-                    },
-                ) { Text(stringResource(R.string.ws_create)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { createKind = null }) { Text(stringResource(R.string.action_cancel)) }
-            },
-        )
+        ) {
+            MiuixTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = stringResource(R.string.ws_name),
+            )
+        }
     }
 }
 

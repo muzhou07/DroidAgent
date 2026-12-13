@@ -5,6 +5,7 @@ import com.muzhou.droidagent.R
 import com.muzhou.droidagent.agent.mcp.McpServerConfig
 import com.muzhou.droidagent.agent.mcp.McpToolProxy
 import com.muzhou.droidagent.data.AppLocale
+import com.muzhou.droidagent.data.AppSettings
 import com.muzhou.droidagent.data.activeModelName
 import com.muzhou.droidagent.data.UpdateChecker
 import com.muzhou.droidagent.data.UpdateInfo
@@ -28,11 +29,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -76,7 +81,11 @@ fun SettingsScreen(
 ) {
     val colors = DsTheme.colors
     val startPage = remember(initialPage) { parseSettingsPage(initialPage) }
-    val persisted by viewModel.settings.collectAsStateWithLifecycle()
+    val persistedState by viewModel.settingsState.collectAsStateWithLifecycle()
+    val persisted = persistedState ?: AppSettings()
+    val settingsLoaded = persistedState != null
+    val saveError by viewModel.saveError.collectAsStateWithLifecycle()
+    val secretsUnavailable by viewModel.secretsUnavailable.collectAsStateWithLifecycle()
     val servers by viewModel.mcpServers.collectAsStateWithLifecycle()
     val mcpStates by viewModel.mcpStates.collectAsStateWithLifecycle()
     var page by rememberSaveable { mutableStateOf(startPage) }
@@ -106,22 +115,38 @@ fun SettingsScreen(
         }
     }
 
-    LaunchedEffect(persisted) {
-        if (!initialized) {
+    LaunchedEffect(persisted, settingsLoaded) {
+        if (settingsLoaded && !initialized) {
             draft = persisted
             language = AppLocale.current(context)
             initialized = true
         }
     }
 
-    LaunchedEffect(draft, initialized) {
-        if (initialized && draft != persisted) {
-            delay(300)
+    // 单一防抖：ViewModel 内部已有 300ms；这里不再叠加延迟，返回时也不会丢编辑。
+    LaunchedEffect(draft, initialized, settingsLoaded) {
+        if (settingsLoaded && initialized && draft != persisted) {
             viewModel.saveSettings(draft)
         }
     }
 
+    LaunchedEffect(saveError) {
+        if (saveError) {
+            snackbar.showSnackbar(context.getString(R.string.settings_save_failed))
+            viewModel.consumeSaveError()
+        }
+    }
+
+    if (!settingsLoaded) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        return
+    }
+
     fun goBack() {
+        // 返回前立即落盘，避免用户在 300ms 防抖窗口内离开导致修改丢失。
+        viewModel.saveSettings(draft, immediate = true)
         if (page == startPage && startPage != SettingsPage.HOME) {
             onBack()
         } else if (page == SettingsPage.HOME) {
@@ -184,6 +209,17 @@ fun SettingsScreen(
                     title = if (page == SettingsPage.HOME) stringResource(R.string.settings_title)
                     else stringResource(page.titleRes),
                     onBack = { goBack() },
+                )
+            }
+            if (secretsUnavailable) {
+                Text(
+                    text = stringResource(R.string.settings_secrets_unavailable),
+                    color = colors.danger,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
             Box(Modifier.weight(1f)) {

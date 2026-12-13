@@ -9,6 +9,7 @@ import com.muzhou.droidagent.R
 import com.muzhou.droidagent.ui.components.CircleBackButton
 import com.muzhou.droidagent.ui.components.CircleNavButton
 import com.muzhou.droidagent.ui.components.MiuixTextField
+import com.muzhou.droidagent.ui.components.MiuixWindowDialog
 import com.muzhou.droidagent.ui.theme.DsTheme
 import com.muzhou.droidagent.ui.workspaceDisplayName
 import androidx.compose.foundation.background
@@ -36,7 +37,6 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -234,77 +234,85 @@ fun FilesScreen(
     }
 
     deleteTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { Text(stringResource(R.string.files_delete_title, target.name)) },
-            text = {
-                Text(
-                    stringResource(
-                        if (target.isDirectory) R.string.files_delete_dir_msg
-                        else R.string.files_delete_file_msg,
-                    ),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    scope.launch {
-                        runCatching { vfs?.delete(target.relPath, recursive = true) }
-                        deleteTarget = null
-                        refresh++
+        MiuixWindowDialog(
+            title = stringResource(R.string.files_delete_title, target.name),
+            confirmText = stringResource(R.string.action_delete),
+            confirmDanger = true,
+            onConfirm = {
+                scope.launch {
+                    try {
+                        vfs?.delete(target.relPath, recursive = true)
+                        error = null
+                    } catch (e: Exception) {
+                        error = e.message
                     }
-                }) { Text(stringResource(R.string.action_delete), color = colors.danger) }
+                    deleteTarget = null
+                    refresh++
+                }
             },
-            dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) { Text(stringResource(R.string.action_cancel)) }
-            },
-        )
+            dismissText = stringResource(R.string.action_cancel),
+            onDismissRequest = { deleteTarget = null },
+        ) {
+            Text(
+                stringResource(
+                    if (target.isDirectory) R.string.files_delete_dir_msg
+                    else R.string.files_delete_file_msg,
+                ),
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                color = colors.textSecondary,
+            )
+        }
     }
 
     newFileName?.let { current ->
         var name by remember { mutableStateOf(current) }
-        AlertDialog(
-            onDismissRequest = { newFileName = null },
-            title = { Text(stringResource(R.string.files_new)) },
-            text = {
-                MiuixTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = stringResource(R.string.files_file_name),
-                    placeholder = stringResource(R.string.files_name_placeholder),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val fileName = name.trim()
-                    if (fileName.isNotEmpty()) {
-                        val rel = if (path == ".") fileName else "$path/$fileName"
-                        scope.launch {
-                            runCatching {
-                                withContext(Dispatchers.IO) { vfs?.writeText(rel, "") }
-                            }
-                            newFileName = null
-                            refresh++
+        MiuixWindowDialog(
+            title = stringResource(R.string.files_new),
+            confirmText = stringResource(R.string.files_create),
+            confirmEnabled = name.isNotBlank(),
+            onConfirm = {
+                val fileName = name.trim()
+                if (fileName.isNotEmpty()) {
+                    val rel = if (path == ".") fileName else "$path/$fileName"
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { vfs?.writeText(rel, "") }
+                            error = null
+                        } catch (e: Exception) {
+                            error = e.message
                         }
+                        newFileName = null
+                        refresh++
                     }
-                }) { Text(stringResource(R.string.files_create)) }
+                }
             },
-            dismissButton = {
-                TextButton(onClick = { newFileName = null }) { Text(stringResource(R.string.action_cancel)) }
-            },
-        )
+            dismissText = stringResource(R.string.action_cancel),
+            onDismissRequest = { newFileName = null },
+        ) {
+            MiuixTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = stringResource(R.string.files_file_name),
+                placeholder = stringResource(R.string.files_name_placeholder),
+            )
+        }
     }
 
     unsupportedFile?.let { file ->
-        AlertDialog(
+        MiuixWindowDialog(
+            title = stringResource(R.string.files_unsupported_title),
+            confirmText = stringResource(R.string.action_done),
+            onConfirm = { unsupportedFile = null },
             onDismissRequest = { unsupportedFile = null },
-            title = { Text(stringResource(R.string.files_unsupported_title)) },
-            text = { Text(stringResource(R.string.files_unsupported_message, file.name)) },
-            confirmButton = {
-                TextButton(onClick = { unsupportedFile = null }) {
-                    Text(stringResource(R.string.action_done))
-                }
-            },
-        )
+        ) {
+            Text(
+                stringResource(R.string.files_unsupported_message, file.name),
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                color = colors.textSecondary,
+            )
+        }
     }
 }
 

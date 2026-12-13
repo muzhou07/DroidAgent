@@ -10,7 +10,9 @@ import com.muzhou.droidagent.agent.workspace.Workspace
 import com.muzhou.droidagent.agent.workspace.WorkspaceKind
 import com.muzhou.droidagent.data.workspace.WorkspaceFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -53,6 +55,15 @@ class LocalShellExecutor(
             runCatching { pidFile.delete() }
             return@withContext ShellResult(1, "", "Failed to start shell: ${e.message}", backend = backendName)
         }
+        val cancelHandle = currentCoroutineContext().job.invokeOnCompletion {
+            runCatching { process.destroyForcibly() }
+            val pid = runCatching { pidFile.readText().trim().toLongOrNull() }.getOrNull()
+                ?: pidOf(process)
+            if (pid > 0) {
+                killProcessTree(pid) { value -> android.os.Process.sendSignal(value.toInt(), 9) }
+            }
+        }
+        try {
         val pidFromFile = runCatching {
             repeat(30) {
                 pidFile.takeIf { it.exists() }?.readText()?.trim()?.toLongOrNull()?.let { pid ->
@@ -109,7 +120,6 @@ class LocalShellExecutor(
             outThread.join(500)
             errThread.join(500)
         }
-        runCatching { pidFile.delete() }
         ShellResult(
             exitCode = if (timedOut) -1 else runCatching { process.exitValue() }.getOrDefault(-1),
             stdout = stdout.toString(),
@@ -118,6 +128,11 @@ class LocalShellExecutor(
             backend = backendName,
             durationMs = System.currentTimeMillis() - started,
         )
+        } finally {
+            cancelHandle.dispose()
+            runCatching { process.outputStream.close() }
+            runCatching { pidFile.delete() }
+        }
     }
 
     private fun shellQuote(value: String): String =
@@ -144,6 +159,7 @@ class TermuxShellExecutor(
             isTermuxInstalled() &&
             context.checkSelfPermission(PERMISSION) == android.content.pm.PackageManager.PERMISSION_GRANTED
     override val backendName: String = "Termux Shell"
+    override val jobRoot: File get() = File(root, ".droidagent_jobs")
 
     override suspend fun run(command: String, timeoutMs: Long): ShellResult = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
@@ -156,7 +172,7 @@ class TermuxShellExecutor(
         runCatching { log.delete() }
         val script = buildString {
             append("cd ").append(shellQuote(root.absolutePath)).append(" || exit 97\n")
-            append("{ ").append(command).append("\n} > ").append(shellQuote(log.absolutePath)).append(" 2>&1\n")
+            append("( ").append(command).append("\n) > ").append(shellQuote(log.absolutePath)).append(" 2>&1\n")
             append("__rc=$?\n")
             append("printf '\\n").append(marker).append("%s\\n' \"\$__rc\" >> ").append(shellQuote(log.absolutePath))
         }
@@ -190,6 +206,7 @@ class TermuxShellExecutor(
         } else {
             Long.MAX_VALUE
         }
+        try {
         var content = ""
         var exit: Int? = null
         var sawLog = false
@@ -210,7 +227,7 @@ class TermuxShellExecutor(
                 continue
             }
             sawLog = true
-            content = runCatching { log.readText() }.getOrDefault("")
+            content = readTail(log)
             val markerIndex = content.lastIndexOf(marker)
             if (markerIndex >= 0) {
                 val exitText = content.substring(markerIndex + marker.length).trim().takeWhile { it.isDigit() || it == '-' }
@@ -221,7 +238,6 @@ class TermuxShellExecutor(
         }
         val timedOut = exit == null
         val cleaned = content.trimEnd()
-        runCatching { log.delete() }
         ShellResult(
             exitCode = exit ?: -1,
             stdout = cleaned,
@@ -235,6 +251,26 @@ class TermuxShellExecutor(
             backend = backendName,
             durationMs = System.currentTimeMillis() - started,
         )
+        } finally {
+            runCatching { log.delete() }
+        }
+    }
+
+    /** 只读取日志尾部，避免大输出把整个文件读进内存。 */
+    private fun readTail(file: File, maxBytes: Int = 512 * 1024): String {
+        if (!file.exists()) return ""
+        return runCatching {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val length = raf.length()
+                val start = (length - maxBytes).coerceAtLeast(0L)
+                raf.seek(start)
+                val bytes = ByteArray((length - start).toInt())
+                raf.readFully(bytes)
+                var offset = 0
+                while (offset < bytes.size && (bytes[offset].toInt() and 0xC0) == 0x80) offset++
+                String(bytes, offset, bytes.size - offset, Charsets.UTF_8)
+            }
+        }.getOrDefault("")
     }
 
     private fun isTermuxInstalled(): Boolean = runCatching {

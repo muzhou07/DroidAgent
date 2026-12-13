@@ -62,24 +62,17 @@ class OpenAiClient(
         tools: List<ToolDefinition>,
         onEvent: suspend (LlmEvent) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        var emitted = false
-        val tracked: suspend (LlmEvent) -> Unit = { event ->
-            emitted = true
-            onEvent(event)
-        }
         val normalized = config.copy(baseUrl = normalizeBaseUrl(config.baseUrl))
         try {
-            streamOnce(normalized, messages, tools, tracked)
+            streamOnce(normalized, messages, tools, onEvent)
         } catch (error: IOException) {
             currentCoroutineContext().ensureActive()
-            val fallback = httpFallbackUrl(normalized.baseUrl)
-            if (emitted || fallback == null) {
-                throw LlmException(
-                    "Network error: ${error.message ?: error.javaClass.simpleName}",
-                    error,
-                )
-            }
-            streamOnce(normalized.copy(baseUrl = fallback), messages, tools, tracked)
+            // Never retry a failed https request over plaintext http: that would leak
+            // the Authorization header and the full conversation to a network attacker.
+            throw LlmException(
+                "Network error: ${error.message ?: error.javaClass.simpleName}",
+                error,
+            )
         }
     }
 
@@ -107,19 +100,27 @@ class OpenAiClient(
             val response = call.execute()
             response.use { resp ->
                 if (!resp.isSuccessful) {
-                    throw LlmException(httpErrorMessage(resp.code, resp.body?.string()))
+                    throw LlmException(
+                        httpErrorMessage(resp.code, resp.peekBody(16_384).string()),
+                    )
                 }
                 val contentType = resp.header("Content-Type").orEmpty().lowercase()
                 val source = resp.body?.source() ?: throw LlmException("Response body is empty")
                 if (contentType.contains("application/json") && !contentType.contains("event-stream")) {
-                    val text = source.readUtf8()
+                    val length = resp.body?.contentLength() ?: -1L
+                    if (length > MAX_RESPONSE_BYTES) {
+                        throw LlmException("Response is too large (${length} bytes)")
+                    }
+                    val text = resp.peekBody(MAX_RESPONSE_BYTES).string()
+                    if (text.length.toLong() >= MAX_RESPONSE_BYTES) {
+                        throw LlmException("Response is too large")
+                    }
                     emitFullCompletion(text, onEvent)
                     return@use
                 }
                 var dataBuffer = StringBuilder()
                 var sawDone = false
                 var finishReason: String? = null
-                var emittedFinished = false
 
                 suspend fun dispatch() {
                     val raw = dataBuffer.toString().trim()
@@ -131,8 +132,15 @@ class OpenAiClient(
                     }
                     val chunk = try {
                         AgentJson.json.decodeFromString(ChatChunk.serializer(), raw)
-                    } catch (_: Exception) {
-                        // 某些服务会发送 SSE 注释或非 JSON 心跳
+                    } catch (e: Exception) {
+                        // 非 JSON 心跳可以忽略；看起来像 JSON 却解析失败时必须暴露错误，
+                        // 否则会退化成“模型返回空内容”。
+                        if (raw.startsWith("{")) {
+                            throw LlmException(
+                                "Unable to parse stream chunk: ${truncateTail(raw, 400)}",
+                                e,
+                            )
+                        }
                         return
                     }
                     chunk.error?.let { error ->
@@ -156,10 +164,7 @@ class OpenAiClient(
                                 ),
                             )
                         }
-                        choice.finishReason?.let {
-                            finishReason = it
-                            emittedFinished = true
-                        }
+                        choice.finishReason?.let { finishReason = it }
                     }
                 }
 
@@ -170,9 +175,16 @@ class OpenAiClient(
                         line.isEmpty() -> dispatch()
                         line.startsWith("data:") -> {
                             dataBuffer.append(line.removePrefix("data:").trimStart()).append('\n')
+                            if (dataBuffer.length > MAX_SSE_BUFFER) {
+                                throw LlmException("SSE chunk is too large")
+                            }
                         }
                         line.startsWith("event:") || line.startsWith(":") || line.startsWith("id:") -> Unit
-                        line.startsWith("{") -> dataBuffer.append(line).append('\n')
+                        line.startsWith("{") -> {
+                            // NDJSON 服务通常一行一个 JSON，不会发送空行分隔。
+                            dataBuffer.append(line).append('\n')
+                            dispatch()
+                        }
                         else -> Unit
                     }
                     if (sawDone) break
@@ -203,14 +215,10 @@ class OpenAiClient(
             completeOnce(normalized, messages, maxTokens, temperature)
         } catch (error: IOException) {
             currentCoroutineContext().ensureActive()
-            val fallback = httpFallbackUrl(normalized.baseUrl)
-            if (fallback == null) {
-                throw LlmException(
-                    "Network error: ${error.message ?: error.javaClass.simpleName}",
-                    error,
-                )
-            }
-            completeOnce(normalized.copy(baseUrl = fallback), messages, maxTokens, temperature)
+            throw LlmException(
+                "Network error: ${error.message ?: error.javaClass.simpleName}",
+                error,
+            )
         }
     }
 
@@ -232,7 +240,14 @@ class OpenAiClient(
         val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
         return try {
             call.execute().use { resp ->
-                val text = resp.body?.string().orEmpty()
+                val length = resp.body?.contentLength() ?: -1L
+                if (length > MAX_RESPONSE_BYTES) {
+                    throw LlmException("Response is too large (${length} bytes)")
+                }
+                val text = resp.peekBody(MAX_RESPONSE_BYTES).string()
+                if (text.length.toLong() >= MAX_RESPONSE_BYTES) {
+                    throw LlmException("Response is too large")
+                }
                 if (!resp.isSuccessful) {
                     throw LlmException(httpErrorMessage(resp.code, text))
                 }
@@ -327,12 +342,15 @@ class OpenAiClient(
         val total = config.timeoutSeconds.coerceIn(30L, 1_800L)
         return httpClient.newBuilder()
             .callTimeout(total, TimeUnit.SECONDS)
-            .readTimeout(minOf(total, 120L), TimeUnit.SECONDS)
+            // 尊重用户配置的总超时；流式响应仍由调用方的 withTimeout/取消控制。
+            .readTimeout(total, TimeUnit.SECONDS)
             .build()
     }
 
     companion object {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        private const val MAX_RESPONSE_BYTES = 8L * 1024 * 1024
+        private const val MAX_SSE_BUFFER = 2 * 1024 * 1024
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)

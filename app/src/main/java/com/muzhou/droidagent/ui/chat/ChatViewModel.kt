@@ -18,6 +18,7 @@ import com.muzhou.droidagent.data.AppSettings
 import com.muzhou.droidagent.data.Session
 import com.muzhou.droidagent.data.defaultSessionTitles
 import com.muzhou.droidagent.data.isDefaultSessionTitle
+import android.content.Intent
 import android.net.Uri
 import android.util.Base64
 import androidx.documentfile.provider.DocumentFile
@@ -38,6 +39,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -66,6 +68,7 @@ class ChatViewModel(
     private val approvalMutex = kotlinx.coroutines.sync.Mutex()
 
     private val streamLock = Any()
+    private val sessionMutex = Mutex()
     private val pendingText = LinkedHashMap<String, StringBuilder>()
     private val pendingReasoning = LinkedHashMap<String, StringBuilder>()
     private var flushJob: Job? = null
@@ -76,6 +79,19 @@ class ChatViewModel(
         viewModelScope.launch {
             container.settings.settings.collect { settings ->
                 _state.update { it.copy(settings = settings) }
+            }
+        }
+        viewModelScope.launch {
+            container.settings.secretsUnavailable.collect { failed ->
+                _state.update {
+                    it.copy(
+                        secretWarning = if (failed) {
+                            stringsContext.getString(R.string.settings_secrets_unavailable)
+                        } else {
+                            null
+                        },
+                    )
+                }
             }
         }
         viewModelScope.launch {
@@ -107,7 +123,7 @@ class ChatViewModel(
         viewModelScope.launch { initialize() }
     }
 
-    private suspend fun initialize() {
+    private suspend fun initialize() = sessionMutex.withLock {
         val draftTitle = stringsContext.getString(R.string.vm_new_chat)
         withContext(Dispatchers.IO) {
             db.renameDraftSessions(
@@ -193,22 +209,24 @@ class ChatViewModel(
     fun newSession(workspaceId: String? = null) {
         if (_state.value.isRunning) return
         viewModelScope.launch {
-            val targetWorkspaceId = workspaceId
-                ?: _state.value.workspace?.id
-                ?: "default"
-            val current = _state.value.session
-            if (current != null && current.title == stringsContext.getString(R.string.vm_new_chat)) {
-                val empty = withContext(Dispatchers.IO) { db.messageCount(current.id) } == 0
-                if (empty) {
-                    if (current.workspaceId == targetWorkspaceId) return@launch
-                    withContext(Dispatchers.IO) { db.deleteSession(current.id) }
+            sessionMutex.withLock {
+                val targetWorkspaceId = workspaceId
+                    ?: _state.value.workspace?.id
+                    ?: "default"
+                val current = _state.value.session
+                if (current != null && current.title == stringsContext.getString(R.string.vm_new_chat)) {
+                    val empty = withContext(Dispatchers.IO) { db.messageCount(current.id) } == 0
+                    if (empty) {
+                        if (current.workspaceId == targetWorkspaceId) return@launch
+                        withContext(Dispatchers.IO) { db.deleteSession(current.id) }
+                    }
                 }
+                val session = withContext(Dispatchers.IO) {
+                    db.createSession(stringsContext.getString(R.string.vm_new_chat), targetWorkspaceId)
+                }
+                refreshSessions()
+                loadSessionInternal(session)
             }
-            val session = withContext(Dispatchers.IO) {
-                db.createSession(stringsContext.getString(R.string.vm_new_chat), targetWorkspaceId)
-            }
-            refreshSessions()
-            loadSessionInternal(session)
         }
     }
 
@@ -219,18 +237,20 @@ class ChatViewModel(
         }
         if (_state.value.session?.id == sessionId) return
         viewModelScope.launch {
-            val current = _state.value.session
-            if (current != null && current.id != sessionId &&
-                current.title == stringsContext.getString(R.string.vm_new_chat)
-            ) {
-                val empty = withContext(Dispatchers.IO) { db.messageCount(current.id) } == 0
-                if (empty) {
-                    withContext(Dispatchers.IO) { db.deleteSession(current.id) }
+            sessionMutex.withLock {
+                val current = _state.value.session
+                if (current != null && current.id != sessionId &&
+                    current.title == stringsContext.getString(R.string.vm_new_chat)
+                ) {
+                    val empty = withContext(Dispatchers.IO) { db.messageCount(current.id) } == 0
+                    if (empty) {
+                        withContext(Dispatchers.IO) { db.deleteSession(current.id) }
+                    }
                 }
+                val session = withContext(Dispatchers.IO) { db.getSession(sessionId) } ?: return@launch
+                loadSessionInternal(session)
+                refreshSessions()
             }
-            val session = withContext(Dispatchers.IO) { db.getSession(sessionId) } ?: return@launch
-            loadSessionInternal(session)
-            refreshSessions()
         }
     }
 
@@ -266,19 +286,21 @@ class ChatViewModel(
         if (_state.value.isRunning) return
         container.jobs.killOwner(sessionId)
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { db.deleteSession(sessionId) }
-            val remaining = withContext(Dispatchers.IO) { db.listSessions() }
-            if (remaining.isEmpty()) {
-                val workspaceId = _state.value.workspace?.id ?: "default"
-                val created = withContext(Dispatchers.IO) {
-                    db.createSession(stringsContext.getString(R.string.vm_new_chat), workspaceId)
+            sessionMutex.withLock {
+                withContext(Dispatchers.IO) { db.deleteSession(sessionId) }
+                val remaining = withContext(Dispatchers.IO) { db.listSessions() }
+                if (remaining.isEmpty()) {
+                    val workspaceId = _state.value.workspace?.id ?: "default"
+                    val created = withContext(Dispatchers.IO) {
+                        db.createSession(stringsContext.getString(R.string.vm_new_chat), workspaceId)
+                    }
+                    _state.update { it.copy(sessions = listOf(created)) }
+                    loadSessionInternal(created)
+                } else {
+                    val next = if (_state.value.session?.id == sessionId) remaining.first() else _state.value.session ?: remaining.first()
+                    _state.update { it.copy(sessions = remaining) }
+                    if (_state.value.session?.id == sessionId) loadSessionInternal(next)
                 }
-                _state.update { it.copy(sessions = listOf(created)) }
-                loadSessionInternal(created)
-            } else {
-                val next = if (_state.value.session?.id == sessionId) remaining.first() else _state.value.session ?: remaining.first()
-                _state.update { it.copy(sessions = remaining) }
-                if (_state.value.session?.id == sessionId) loadSessionInternal(next)
             }
         }
     }
@@ -515,8 +537,18 @@ class ChatViewModel(
             _state.update { it.copy(error = stringsContext.getString(R.string.vm_ws_has_sessions)) }
             return
         }
+        val workspace = _state.value.workspaces.firstOrNull { it.id == workspaceId }
         viewModelScope.launch {
             withContext(Dispatchers.IO) { db.deleteWorkspace(workspaceId) }
+            val uri = workspace?.uri
+            if (workspace?.kind == WorkspaceKind.SAF && !uri.isNullOrBlank()) {
+                runCatching {
+                    container.context.contentResolver.releasePersistableUriPermission(
+                        Uri.parse(uri),
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    )
+                }
+            }
             val workspaces = withContext(Dispatchers.IO) { db.listWorkspaces() }
             _state.update { it.copy(workspaces = workspaces) }
             refreshSessions()
@@ -661,11 +693,16 @@ class ChatViewModel(
     private fun looksBinary(bytes: ByteArray): Boolean =
         bytes.take(4000).any { it == 0.toByte() }
 
-    private fun userItemFromMessage(message: ChatMessage, attachmentNames: List<String> = emptyList()): ChatItem.User {
+    private fun userItemFromMessage(
+        message: ChatMessage,
+        attachmentNames: List<String> = emptyList(),
+        key: String? = null,
+    ): ChatItem.User {
+        val itemKey = key ?: ("user_" + UUID.randomUUID().toString().take(8))
         val array = message.content as? JsonArray
         if (array == null || array.isEmpty()) {
             return ChatItem.User(
-                key = "user_" + UUID.randomUUID().toString().take(8),
+                key = itemKey,
                 text = message.plainText(),
                 attachments = attachmentNames,
             )
@@ -689,7 +726,7 @@ class ChatViewModel(
             }
         }
         return ChatItem.User(
-            key = "user_" + UUID.randomUUID().toString().take(8),
+            key = itemKey,
             text = text.ifBlank {
                 if (images > 0 || attachmentLabels.isNotEmpty()) {
                     stringsContext.getString(R.string.chat_attachment_message)
@@ -708,7 +745,7 @@ class ChatViewModel(
         for (entry in stored) {
             val message = entry.message
             when (message.role) {
-                "user" -> items.add(userItemFromMessage(message).copy(createdAt = entry.createdAt))
+                "user" -> items.add(userItemFromMessage(message, key = entry.id).copy(createdAt = entry.createdAt))
                 "assistant" -> {
                     if (message.plainText().isBlank() && message.toolCalls.isNullOrEmpty() &&
                         message.reasoningContent.isNullOrBlank()
@@ -809,7 +846,7 @@ class ChatViewModel(
                         key = committed.id,
                         text = committed.message.plainText(),
                         reasoning = committed.message.reasoningContent.orEmpty(),
-                        streaming = true,
+                        streaming = st.isRunning,
                         usage = committed.usage,
                         elapsedMs = committed.elapsedMs,
                         firstTokenMs = committed.firstTokenMs,
@@ -890,10 +927,12 @@ class ChatViewModel(
             }
             target.append(text)
         }
-        if (flushJob?.isActive != true) {
-            flushJob = viewModelScope.launch {
-                delay(70)
-                flushStreams()
+        synchronized(streamLock) {
+            if (flushJob?.isActive != true) {
+                flushJob = viewModelScope.launch {
+                    delay(70)
+                    flushStreams()
+                }
             }
         }
     }
@@ -917,7 +956,7 @@ class ChatViewModel(
                     items[index] = assistant.copy(
                         text = assistant.text + texts[id].orEmpty(),
                         reasoning = assistant.reasoning + reasonings[id].orEmpty(),
-                        streaming = true,
+                        streaming = st.isRunning,
                     )
                 } else {
                     items.add(
@@ -925,7 +964,7 @@ class ChatViewModel(
                             key = id,
                             text = texts[id].orEmpty(),
                             reasoning = reasonings[id].orEmpty(),
-                            streaming = true,
+                            streaming = st.isRunning,
                         ),
                     )
                 }

@@ -43,7 +43,20 @@ object WorkspaceFactory {
             type.matches(Regex("^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$")) -> File("/storage/$type")
             else -> return null
         }
-        return if (relative.isBlank()) base else File(base, relative)
+        if (relative.isBlank()) return base
+        return try {
+            val baseCanonical = base.canonicalFile
+            val target = File(baseCanonical, relative).canonicalFile
+            if (target.path != baseCanonical.path &&
+                !target.path.startsWith(baseCanonical.path + File.separator)
+            ) {
+                null
+            } else {
+                target
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun defaultWorkspace(context: Context): Workspace {
@@ -76,9 +89,17 @@ object WorkspaceFactory {
             .trim()
             .ifEmpty { "workspace" }
         val base = File(android.os.Environment.getExternalStorageDirectory(), "DroidAgent")
-        val dir = base
-        if (!dir.exists() && !dir.mkdirs()) {
+        if (!base.exists() && !base.mkdirs()) {
             throw VfsException("Cannot create the shared storage directory. Grant \"All files access\" first.")
+        }
+        var dir = File(base, safeName)
+        var index = 2
+        while (dir.exists()) {
+            dir = File(base, "$safeName ($index)")
+            index++
+        }
+        if (!dir.mkdirs() && !dir.isDirectory) {
+            throw VfsException("Cannot create the shared workspace directory")
         }
         val id = "sh_" + java.util.UUID.randomUUID().toString().take(8)
         return Workspace(

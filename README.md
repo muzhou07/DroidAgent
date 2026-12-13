@@ -13,7 +13,7 @@ DroidAgent is an open-source AI agent that runs natively on Android. It is built
 - **Author**: [muzhou07](https://github.com/muzhou07)
 - **Repository**: [muzhou07/DroidAgent](https://github.com/muzhou07/DroidAgent)
 - **Package**: `com.muzhou.droidagent`
-- **Version**: `1.4.1`
+- **Version**: `1.4.2`
 - **Requirements**: Android 8.0 (API 26) and above
 - **License**: MIT
 
@@ -60,7 +60,7 @@ Screenshots are illustrative; layout and version details may vary by device and 
 - Reasoning effort None / Low / High / Max (default High), switchable in settings and the composer, sent as `reasoning_effort`.
 - Model switcher in the composer: pick from enabled providers and their models; the choice applies when you tap Done.
 - First launch opens a short setup covering provider and model selection, optional Termux configuration (install status, RUN_COMMAND permission, copyable setup commands), the default permission mode, and a final summary page before entering the chat. It can be skipped and never blocks the chat; existing installs with a configured provider skip it automatically.
-- Multiple providers and models: each provider stores a name, base URL, API key, and any number of models. Provider names must be unique (defaults derive from the host, e.g. Deepseek); the base URL is completed with `https://` when missing a scheme, and HTTPS failures fall back to HTTP. Model lists are fetched from `GET /models` (refresh to re-fetch) and can also be added by hand. Several providers may be enabled; the picker only lists enabled providers with models, and the status dot shows green (connected), red (failed), or gray (disabled). The last enabled provider can be turned off; no available model is shown explicitly instead of reusing a stale one. Existing single-provider settings migrate automatically.
+- Multiple providers and models: each provider stores a name, base URL, API key, and any number of models. Provider names must be unique (defaults derive from the host, e.g. Deepseek); the base URL is completed with `https://` when missing a scheme; HTTPS failures are reported and are never downgraded to plaintext HTTP automatically. Model lists are fetched from `GET /models` (refresh to re-fetch) and can also be added by hand. Changes in the provider editor are drafts until you tap Save; leaving without saving discards them. Several providers may be enabled; the picker only lists enabled providers with models, and the status dot shows green (connected), red (failed), or gray (disabled). The last enabled provider can be turned off; no available model is shown explicitly instead of reusing a stale one. Existing single-provider settings migrate automatically.
 - Plan / Action modes: Plan only analyzes, reads, searches, and plans — write and shell tools are not registered at runtime; Action runs the full task. The switch sits left of the reasoning control and also in Settings → Agent settings.
 - Reasoning output is collapsed by default; the current turn expands automatically, and multiple reasoning blocks can be expanded at the same time.
 - Failed requests appear as a red message inside the session and are persisted; errors are never sent back to the model.
@@ -134,7 +134,7 @@ Settings → Agent → Tool management toggles each built-in tool and every tool
   - **Auto**: everything runs automatically — higher risk.
   - **Read-only**: write and command tools are rejected at runtime; the model cannot force them.
 - The approval sheet shows the command, arguments, and diff.
-- API keys, Tavily keys, custom headers, and MCP headers are encrypted with Android Keystore (AES/GCM); failures never fall back to plaintext.
+- API keys, Tavily keys, custom headers, and MCP headers are encrypted with Android Keystore (AES/GCM); failures never fall back to plaintext and abort the save. If decryption fails, the old ciphertext is kept and both Settings and Chat show a warning.
 - `web_fetch` accepts any http(s) URL, including localhost, intranet, and reserved addresses.
 - Base URLs may be HTTP or HTTPS.
 - Cloud backup and device migration are disabled.
@@ -270,7 +270,7 @@ It connects on save, and tools appear as `mcp_<tool>` (for example `mcp_filesyst
 - The bundled shell is toybox; `git`, `node`, `python`, and friends may be missing — use Termux for those.
 - SAF workspaces only get a shell when the path maps to a local one and all-files access is granted; file tools are unaffected.
 - Image attachments require a vision-capable model.
-- Model endpoints may be HTTP or HTTPS; over public HTTP the API key travels in plaintext.
+- Model endpoints may be HTTP or HTTPS; over public HTTP the API key travels in plaintext. An HTTPS URL is never downgraded to HTTP automatically.
 - `web_fetch` can reach local and intranet services, so prompt injection could trick the agent into reading workspace data and sending it out.
 - Links in chat can trigger arbitrary URI schemes; check the source before tapping.
 - Long background jobs are subject to Android battery policies; keeping the app in the foreground is recommended.
@@ -289,7 +289,7 @@ It connects on save, and tools appear as `mcp_<tool>` (for example `mcp_filesyst
 
 - [AGENTS.md](AGENTS.md): development guide, code structure, constraints, release process.
 - [SECURITY.md](SECURITY.md): security policy, vulnerability reporting, known risks.
-- [docs/RELEASE_NOTES_v1.4.1.md](docs/RELEASE_NOTES_v1.4.1.md): v1.4.1 release notes.
+- [docs/RELEASE_NOTES_v1.4.2.md](docs/RELEASE_NOTES_v1.4.2.md): v1.4.2 release notes.
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): third-party licenses.
 
 ## Upstream and credits

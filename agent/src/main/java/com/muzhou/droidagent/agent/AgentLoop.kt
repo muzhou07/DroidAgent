@@ -115,10 +115,9 @@ class AgentLoop(
                     windowTokens = settings.contextWindowTokens,
                 ),
             )
-            val requestMessages = buildList {
-                add(ChatMessage.system(finalSystem))
-                addAll(HistorySanitizer.forRequest(history))
-            }
+            val requestMessages = mergeSystemMessages(
+                listOf(ChatMessage.system(finalSystem)) + HistorySanitizer.forRequest(history),
+            )
             val messageId = "asst_" + UUID.randomUUID().toString().take(8)
             val text = StringBuilder()
             val reasoning = StringBuilder()
@@ -178,12 +177,15 @@ class AgentLoop(
 
             val elapsedMs = System.currentTimeMillis() - roundStart
             val toolCalls = accumulator.build()
+            // 流在工具参数中途断掉时，accumulator 里的 toolCalls 可能是不完整 JSON。
+            // 只保留已经生成的文本/推理，绝不把残缺工具调用写入历史和数据库。
+            if (streamError != null && text.isEmpty() && reasoning.isEmpty()) {
+                eventSink(AgentEvent.Error(settings.strings.modelRequestFailed(streamError.toString()), fatal = true))
+                eventSink(AgentEvent.Finished)
+                return
+            }
             if (text.isEmpty() && reasoning.isEmpty() && toolCalls.isEmpty()) {
-                if (streamError != null) {
-                    eventSink(AgentEvent.Error(settings.strings.modelRequestFailed(streamError.toString()), fatal = true))
-                } else {
-                    eventSink(AgentEvent.Error(settings.strings.modelEmptyResponse(), fatal = true))
-                }
+                eventSink(AgentEvent.Error(settings.strings.modelEmptyResponse(), fatal = true))
                 eventSink(AgentEvent.Finished)
                 return
             }
@@ -191,7 +193,7 @@ class AgentLoop(
             val assistant = ChatMessage.assistant(
                 text = text.toString(),
                 reasoning = reasoning.toString().takeIf { it.isNotBlank() },
-                toolCalls = toolCalls,
+                toolCalls = if (streamError != null) null else toolCalls,
             )
             history.add(assistant)
             withContext(NonCancellable) {
@@ -369,7 +371,7 @@ class AgentLoop(
         if (window < 8_000) return
         val estimated = TokenEstimator.estimateMessages(history) + TokenEstimator.estimateText(systemPrompt)
         if (estimated < (window * 0.75).toInt()) return
-        if (history.size <= 6) return
+        if (history.size <= 2) return
         var split = (history.size - 8).coerceAtLeast(0)
         while (split > 0 && history[split].role == "tool") split--
         if (split <= 0) return
@@ -401,5 +403,22 @@ class AgentLoop(
                 "[Conversation summary]\n$summaryText\n\n(Above is a summary of earlier conversation; continue based on the real files in the workspace.)",
             ),
         )
+    }
+
+    /** 合并连续 system 消息，避免压缩摘要和主提示词形成两条 system。 */
+    private fun mergeSystemMessages(messages: List<ChatMessage>): List<ChatMessage> {
+        val result = ArrayList<ChatMessage>(messages.size)
+        for (message in messages) {
+            val previous = result.lastOrNull()
+            if (message.role == "system" && previous?.role == "system") {
+                val combined = listOf(previous.plainText(), message.plainText())
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n\n")
+                result[result.lastIndex] = ChatMessage.system(combined)
+            } else {
+                result.add(message)
+            }
+        }
+        return result
     }
 }

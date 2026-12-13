@@ -13,6 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
+private const val MAX_READ_BYTES = 16 * 1024 * 1024
+
 class SafFileSystem(
     private val context: Context,
     treeUri: Uri,
@@ -46,15 +48,17 @@ class SafFileSystem(
     }
 
     override suspend fun readText(rel: String, maxBytes: Int): String = withContext(Dispatchers.IO) {
+        if (maxBytes <= 0) throw VfsException("Invalid read limit")
+        val limit = if (maxBytes >= MAX_READ_BYTES) MAX_READ_BYTES else maxBytes
         val doc = resolve(normalizeRelative(rel)) ?: throw VfsException("File does not exist: $rel")
         if (doc.isDirectory) throw VfsException("This is a directory, not a file: $rel")
-        if (doc.length() > maxBytes) {
+        if (doc.length() > limit) {
             throw VfsException("File too large (${doc.length()} bytes); read it in chunks or use grep: $rel")
         }
         val input = context.contentResolver.openInputStream(doc.uri)
             ?: throw VfsException("Cannot read file: $rel")
         // 部分 SAF 提供方不返回文件大小（length=0），这里再按字节数硬限制，避免读入超大文件卡死。
-        val buffer = ByteArray(maxBytes + 1)
+        val buffer = ByteArray(limit + 1)
         var total = 0
         input.use { stream ->
             while (total < buffer.size) {
@@ -63,7 +67,7 @@ class SafFileSystem(
                 total += read
             }
         }
-        if (total > maxBytes) {
+        if (total > limit) {
             throw VfsException("File too large; read it in chunks or use grep: $rel")
         }
         String(buffer, 0, total, Charsets.UTF_8)
@@ -182,6 +186,6 @@ class SafFileSystem(
 
     private fun mimeOf(name: String): String {
         val ext = name.substringAfterLast('.', "").lowercase()
-        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "text/plain"
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
     }
 }

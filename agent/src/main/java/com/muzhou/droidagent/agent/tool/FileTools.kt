@@ -39,15 +39,20 @@ class ReadFileTool : AgentTool {
         val end = minOf(total, offset + limit - 1)
         val out = StringBuilder()
         out.append(strings.fileReadHeader(path, total, offset, end))
+        var truncated = false
         for (index in offset..end) {
             val line = lines[index - 1].removeSuffix("\r")
-            out.append(index.toString().padStart(6)).append("  ").append(line).append('\n')
-            if (out.length > MAX_TOOL_OUTPUT) {
+            val prefix = index.toString().padStart(6) + "  "
+            if (out.length + prefix.length + line.length + 1 > MAX_TOOL_OUTPUT) {
+                val available = (MAX_TOOL_OUTPUT - out.length - prefix.length - 1).coerceAtLeast(0)
+                out.append(prefix).append(line.take(available))
                 out.append(strings.outputTruncatedReadMore())
+                truncated = true
                 break
             }
+            out.append(prefix).append(line).append('\n')
         }
-        if (end < total) out.append(strings.remainingLines(total - end))
+        if (!truncated && end < total) out.append(strings.remainingLines(total - end))
         return ToolResult(out.toString())
     }
 }
@@ -262,12 +267,17 @@ class GlobTool : AgentTool {
                 when (c) {
                     '*' -> {
                         if (i + 1 < glob.length && glob[i + 1] == '*') {
-                            sb.append(".*")
-                            i++
-                            if (i + 1 < glob.length && glob[i + 1] == '/') i++
-                        } else {
-                            sb.append("[^/]*")
+                            i += 2
+                            if (i < glob.length && glob[i] == '/') {
+                                // **/ 表示零层或多层目录：a/**/b 同时匹配 a/b 与 a/x/b。
+                                sb.append("(?:.*/)?")
+                                i++
+                            } else {
+                                sb.append(".*")
+                            }
+                            continue
                         }
+                        sb.append("[^/]*")
                     }
                     '?' -> sb.append("[^/]")
                     in ".+()|^\$@%{}[]\\" -> sb.append('\\').append(c)
@@ -334,10 +344,13 @@ class GrepTool : AgentTool {
             }
         }
         if (count == 0) return ToolResult(strings.noContentMatched(pattern))
-        if (out.length > MAX_TOOL_OUTPUT) {
-            return ToolResult(out.take(MAX_TOOL_OUTPUT).toString() + strings.resultTruncated())
+        val header = strings.matchesHeader(count, maxResults)
+        val budget = (MAX_TOOL_OUTPUT - header.length).coerceAtLeast(0)
+        return if (out.length > budget) {
+            ToolResult(header + out.take(budget) + strings.resultTruncated())
+        } else {
+            ToolResult(header + out)
         }
-        return ToolResult(strings.matchesHeader(count, maxResults) + out)
     }
 }
 

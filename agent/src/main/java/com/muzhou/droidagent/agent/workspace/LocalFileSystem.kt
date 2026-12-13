@@ -29,6 +29,22 @@ fun absoluteFile(root: File, rel: String): File {
     return target
 }
 
+/**
+ * 只解析父目录，保留最终组件本身。用于删除/重命名：
+ * 最终组件是 symlink 时必须操作链接本身，而不是它指向的目标。
+ */
+fun lexicalFile(root: File, rel: String): File {
+    val normalized = normalizeRelative(rel)
+    if (normalized == ".") return root.canonicalFile
+    val target = File(root, normalized)
+    val rootPath = root.canonicalFile.path
+    val parent = target.parentFile?.canonicalFile ?: root.canonicalFile
+    if (parent.path != rootPath && !parent.path.startsWith(rootPath + File.separator)) {
+        throw VfsException("Path escapes the workspace: $rel")
+    }
+    return File(parent, target.name)
+}
+
 class LocalFileSystem(
     private val root: File,
     override val writable: Boolean = true,
@@ -64,6 +80,7 @@ class LocalFileSystem(
     }
 
     override suspend fun writeText(rel: String, content: String) = withContext(Dispatchers.IO) {
+        if (!writable) throw VfsException("Workspace is read-only")
         val file = absoluteFile(root, rel)
         file.parentFile?.mkdirs()
         file.writeText(content, StandardCharsets.UTF_8)
@@ -78,9 +95,12 @@ class LocalFileSystem(
     }
 
     override suspend fun delete(rel: String, recursive: Boolean): Boolean = withContext(Dispatchers.IO) {
-        val file = absoluteFile(root, rel)
+        if (!writable) throw VfsException("Workspace is read-only")
+        // 最终组件不 canonical 化：symlink 必须删除链接本身，不能删除目标。
+        val file = lexicalFile(root, rel)
         if (file == root.canonicalFile) throw VfsException("Cannot delete the workspace root directory")
-        if (!recursive && file.isDirectory && file.list()?.isNotEmpty() == true) {
+        val isLink = java.nio.file.Files.isSymbolicLink(file.toPath())
+        if (!recursive && !isLink && file.isDirectory && file.list()?.isNotEmpty() == true) {
             throw VfsException("Directory is not empty and cannot be deleted: $rel")
         }
         deleteNoFollow(file)
@@ -108,7 +128,7 @@ class LocalFileSystem(
             while (queue.isNotEmpty() && results.size < maxEntries) {
                 val (dir, depth) = queue.removeFirst()
                 if (depth >= maxDepth) continue
-                val parentRel = relPathOf(root, dir)
+                val parentRel = relPathOf(root.canonicalFile, dir)
                 dir.listFiles().orEmpty().sortedBy { it.name.lowercase() }.forEach { child ->
                     if (results.size >= maxEntries) return@forEach
                     val childRel = childRelative(parentRel, child.name)

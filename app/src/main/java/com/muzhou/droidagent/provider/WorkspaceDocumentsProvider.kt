@@ -4,6 +4,7 @@ import com.muzhou.droidagent.BuildConfig
 import com.muzhou.droidagent.R
 import com.muzhou.droidagent.data.workspace.WorkspaceFactory
 import com.muzhou.droidagent.agent.workspace.absoluteFile
+import com.muzhou.droidagent.agent.workspace.lexicalFile
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.os.CancellationSignal
@@ -130,16 +131,21 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
     }
 
     override fun deleteDocument(documentId: String) {
-        val file = fileFor(documentId)
+        // 最终组件不 canonical 化：删除 symlink 本身，不能删除它指向的目标。
+        val file = fileForMutation(documentId)
         if (documentId == ROOT_DOCUMENT_ID) throw FileNotFoundException(documentId)
+        if (java.nio.file.Files.isSymbolicLink(file.toPath())) {
+            runCatching { java.nio.file.Files.deleteIfExists(file.toPath()) }
+            return
+        }
         if (!file.exists()) return
-        if (!file.deleteRecursively() && file.exists()) {
+        if (!deleteRecursivelyNoFollow(file) && file.exists()) {
             throw FileNotFoundException("Cannot delete $documentId")
         }
     }
 
     override fun renameDocument(documentId: String, displayName: String): String {
-        val file = fileFor(documentId)
+        val file = fileForMutation(documentId)
         if (documentId == ROOT_DOCUMENT_ID) throw FileNotFoundException(documentId)
         val parent = file.parentFile ?: throw FileNotFoundException(documentId)
         val safe = safeName(displayName)
@@ -175,6 +181,29 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
         }
     }
 
+    /** 用于删除/重命名：保留最终组件本身，symlink 不会被解析成目标。 */
+    private fun fileForMutation(documentId: String): File {
+        if (documentId == ROOT_DOCUMENT_ID) return root
+        val prefix = "$ROOT_DOCUMENT_ID/"
+        if (!documentId.startsWith(prefix)) throw FileNotFoundException(documentId)
+        val relative = documentId.removePrefix(prefix)
+        return try {
+            lexicalFile(root, relative)
+        } catch (e: Exception) {
+            throw FileNotFoundException(documentId)
+        }
+    }
+
+    private fun deleteRecursivelyNoFollow(file: File): Boolean {
+        if (java.nio.file.Files.isSymbolicLink(file.toPath())) {
+            return runCatching { java.nio.file.Files.deleteIfExists(file.toPath()) }.getOrDefault(false)
+        }
+        if (file.isDirectory) {
+            file.listFiles().orEmpty().forEach { child -> deleteRecursivelyNoFollow(child) }
+        }
+        return file.delete()
+    }
+
     private fun documentId(file: File): String {
         val target = file.canonicalFile
         if (target.path == canonicalRoot.path) return ROOT_DOCUMENT_ID
@@ -185,6 +214,8 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
     }
 
     private fun addDocument(cursor: MatrixCursor, file: File) {
+        // 不向系统文件应用暴露 symlink，避免删除/重命名被解析到目标。
+        if (java.nio.file.Files.isSymbolicLink(file.toPath())) return
         val id = runCatching { documentId(file) }.getOrNull() ?: return
         val row = cursor.newRow()
         row.add(Document.COLUMN_DOCUMENT_ID, id)

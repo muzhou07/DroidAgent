@@ -33,7 +33,12 @@ object AppLocale {
     /** 在 Activity.attachBaseContext 中应用语言。 */
     fun wrap(base: Context): Context {
         val language = current(base)
-        if (language == SYSTEM) return base
+        if (language == SYSTEM) {
+            // 切回跟随系统时恢复系统 Locale，避免沿用上一次固定语言。
+            val system = android.content.res.Resources.getSystem().configuration.locales[0]
+            Locale.setDefault(system)
+            return base
+        }
         val locale = Locale.forLanguageTag(language)
         Locale.setDefault(locale)
         val config = Configuration(base.resources.configuration)

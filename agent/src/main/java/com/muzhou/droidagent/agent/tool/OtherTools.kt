@@ -30,6 +30,8 @@ class WebSearchTool : AgentTool {
         val max = arguments.intArg("max_results", 5).coerceIn(1, 10)
         return try {
             ToolResult(ctx.web.search(query, max, ctx.settings.tavilyApiKey))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             ToolResult("Search failed: ${e.message}", isError = true)
         }
@@ -55,6 +57,8 @@ class WebFetchTool : AgentTool {
         val maxChars = arguments.intArg("max_chars", 12000).coerceIn(1000, 200_000)
         return try {
             ToolResult(ctx.web.fetch(url, maxChars))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             ToolResult("Fetch failed: ${e.message}", isError = true)
         }

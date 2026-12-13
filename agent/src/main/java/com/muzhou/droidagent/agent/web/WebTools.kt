@@ -2,8 +2,11 @@ package com.muzhou.droidagent.agent.web
 
 import com.muzhou.droidagent.agent.tool.ToolException
 import com.muzhou.droidagent.agent.util.AgentJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -34,7 +37,10 @@ class WebTools(
         private val cookies = HashMap<String, MutableList<Cookie>>()
 
         override fun loadForRequest(url: HttpUrl): List<Cookie> = synchronized(cookies) {
-            cookies[url.host]?.filter { it.matches(url) }.orEmpty()
+            val stored = cookies[url.host] ?: return@synchronized emptyList()
+            val now = System.currentTimeMillis()
+            stored.removeAll { it.expiresAt < now }
+            stored.filter { it.matches(url) }
         }
 
         override fun saveFromResponse(url: HttpUrl, list: List<Cookie>) = synchronized(cookies) {
@@ -71,17 +77,21 @@ class WebTools(
             if (tavilyKey.isNotBlank()) {
                 try {
                     searchTavily(engineQuery, maxResults, tavilyKey)?.let { return@withContext it }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     errors.add("Tavily: ${e.message.orEmpty().take(160)}")
                 }
             }
-            val engines = listOf<Pair<String, () -> String?>>(
+            val engines = listOf<Pair<String, suspend () -> String?>>(
                 "Bing" to { searchBing(engineQuery, maxResults, terms) },
                 "DuckDuckGo" to { searchDuckDuckGo(engineQuery, maxResults, terms) },
             )
             for ((name, engine) in engines) {
                 try {
                     engine()?.let { return@withContext it }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     errors.add("$name: ${e.message.orEmpty().take(160)}")
                 }
@@ -98,6 +108,9 @@ class WebTools(
         var current = validateUrl(url)
         var redirects = 0
         var attempt = 0
+        var activeCall: okhttp3.Call? = null
+        val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { activeCall?.cancel() }
+        try {
         while (true) {
             val request = Request.Builder()
                 .url(current)
@@ -109,8 +122,12 @@ class WebTools(
                 .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
                 .header("Cache-Control", "no-cache")
                 .build()
+            val call = fetchClient.newCall(request)
+            activeCall = call
             val response = try {
-                fetchClient.newCall(request).execute()
+                call.execute()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 if (attempt < MAX_ATTEMPTS - 1) {
                     attempt++
@@ -173,6 +190,9 @@ class WebTools(
                 }
             }
         }
+        } finally {
+            cancelHandle.dispose()
+        }
         @Suppress("UNREACHABLE_CODE")
         ""
     }
@@ -220,7 +240,7 @@ class WebTools(
         .replace(Regex("\\n{3,}"), "\n\n")
         .trim()
 
-    private fun searchTavily(query: String, maxResults: Int, apiKey: String): String? {
+    private suspend fun searchTavily(query: String, maxResults: Int, apiKey: String): String? {
         val payload = AgentJson.json.encodeToString(
             kotlinx.serialization.json.JsonObject.serializer(),
             kotlinx.serialization.json.buildJsonObject {
@@ -237,13 +257,15 @@ class WebTools(
             .post(payload.toRequestBody("application/json".toMediaType()))
             .build()
         val body = try {
-            http.newCall(request).execute().use { resp ->
-                val text = resp.body?.string().orEmpty()
+            withCall(http.newCall(request)) { resp ->
+                val text = resp.peekBody(MAX_SEARCH_BYTES).string()
                 if (!resp.isSuccessful) {
                     throw ToolException("HTTP ${resp.code} ${text.take(300)}")
                 }
                 text
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: ToolException) {
             throw e
         } catch (e: Exception) {
@@ -268,11 +290,11 @@ class WebTools(
         }.trim()
     }
 
-    private fun searchDuckDuckGo(query: String, maxResults: Int, terms: List<String>): String? {
+    private suspend fun searchDuckDuckGo(query: String, maxResults: Int, terms: List<String>): String? {
         val htmlUrl = "https://html.duckduckgo.com/html/".toHttpUrlOrNull()!!
         val liteUrl = "https://lite.duckduckgo.com/lite/".toHttpUrlOrNull()!!
             .newBuilder().addQueryParameter("q", query).build()
-        val attempts = listOf<() -> Document>(
+        val attempts = listOf<suspend () -> Document>(
             {
                 getDocument(
                     htmlUrl,
@@ -298,6 +320,8 @@ class WebTools(
                     parseDuckLite(doc)
                 }
                 formatHits(hits, maxResults, terms)?.let { return it }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 lastError = e
             }
@@ -306,7 +330,7 @@ class WebTools(
         return null
     }
 
-    private fun searchBing(query: String, maxResults: Int, terms: List<String>): String? {
+    private suspend fun searchBing(query: String, maxResults: Int, terms: List<String>): String? {
         val cjk = query.any { it.code in CJK_RANGE }
         val url = "https://www.bing.com/search".toHttpUrlOrNull()!!
             .newBuilder()
@@ -325,7 +349,7 @@ class WebTools(
         return formatHits(hits, maxResults, terms)
     }
 
-    private fun getDocument(
+    private suspend fun getDocument(
         url: HttpUrl,
         userAgent: String,
         form: FormBody? = null,
@@ -336,7 +360,7 @@ class WebTools(
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.5")
             .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
         if (form == null) builder.get() else builder.post(form)
-        searchClient.newCall(builder.build()).execute().use { resp ->
+        return withCall(searchClient.newCall(builder.build())) { resp ->
             if (!resp.isSuccessful) throw ToolException("HTTP ${resp.code}")
             val body = resp.body ?: throw ToolException("Empty response")
             val contentType = resp.header("Content-Type").orEmpty()
@@ -344,7 +368,17 @@ class WebTools(
                 Regex("charset=([^;]+)", RegexOption.IGNORE_CASE)
                     .find(contentType)?.groupValues?.getOrNull(1)?.trim()?.trim('"'),
             )
-            return Jsoup.parse(ByteArrayInputStream(body.bytes()), charset, url.toString())
+            Jsoup.parse(ByteArrayInputStream(resp.peekBody(MAX_SEARCH_BYTES).bytes()), charset, url.toString())
+        }
+    }
+
+    /** 绑定协程取消：协程结束/取消时取消 OkHttp 调用。 */
+    private suspend fun <T> withCall(call: okhttp3.Call, block: (okhttp3.Response) -> T): T {
+        val handle = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
+        return try {
+            call.execute().use(block)
+        } finally {
+            handle.dispose()
         }
     }
 
@@ -556,6 +590,7 @@ class WebTools(
         private const val MAX_ATTEMPTS = 3
         private const val MAX_REDIRECTS = 20
         private const val MAX_BODY_BYTES = 10L * 1024 * 1024
+        private const val MAX_SEARCH_BYTES = 4L * 1024 * 1024
         private const val MAX_QUERY_CHARS = 200
         private const val MAX_TERMS = 24
         private const val MAX_TITLE_CHARS = 160

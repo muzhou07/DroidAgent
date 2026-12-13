@@ -13,6 +13,8 @@
 
     <!-- Settings navigation -->
     <string name="settings_title">设置</string>
+    <string name="settings_save_failed">设置保存失败，请检查系统密钥库是否可用后重试。</string>
+    <string name="settings_secrets_unavailable">部分已保存的密钥无法解密，原值已保留；如确有需要请重新填写。</string>
     <string name="nav_model">模型与 API</string>
     <string name="nav_agent">Agent 设置</string>
     <string name="nav_tools">工具管理</string>
@@ -93,6 +95,7 @@
     <string name="search_placeholder">显示名、调用名或简介</string>
     <string name="no_matching_tools">没有匹配的工具</string>
     <string name="mcp_tool_fallback">MCP 工具 · %1$s</string>
+    <string name="mcp_tools_section">MCP · %1$s</string>
     <string name="group_files">文件</string>
     <string name="group_exec">执行</string>
     <string name="group_web">网络</string>
@@ -262,6 +265,13 @@
     <string name="usage_tool_defs">工具定义</string>
     <string name="usage_messages">对话消息</string>
     <string name="unit_seconds">%.1f 秒</string>
+    <string name="usage_tps_value">%.0f tok/s</string>
+    <string name="reasoning_none">无</string>
+    <string name="reasoning_low">低</string>
+    <string name="reasoning_high">高</string>
+    <string name="reasoning_max">最大</string>
+    <string name="term_app_title">DroidAgent 终端</string>
+    <string name="term_run_failed">命令执行失败：%1$s</string>
     <string name="drawer_new_session">新会话</string>
     <string name="drawer_no_sessions">暂无会话</string>
     <string name="drawer_no_match">无匹配会话</string>
@@ -269,6 +279,7 @@
     <string name="drawer_dark_mode">深色模式</string>
     <string name="drawer_settings">设置</string>
     <string name="drawer_rename_title">重命名会话</string>
+    <string name="drawer_session_name">会话名称</string>
     <string name="drawer_delete_title">删除会话？</string>
     <string name="drawer_delete_message">「%1$s」及其全部消息将被删除。</string>
     <string name="drawer_workspaces">工作区</string>

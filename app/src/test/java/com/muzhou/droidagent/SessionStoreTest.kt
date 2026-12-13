@@ -4,6 +4,10 @@ import android.app.Application
 import android.content.Context
 import com.muzhou.droidagent.agent.llm.ChatMessage
 import com.muzhou.droidagent.agent.mcp.McpServerConfig
+import com.muzhou.droidagent.data.AndroidSecretCipher
+import com.muzhou.droidagent.data.SecretCipher
+import com.muzhou.droidagent.data.SecretCrypto
+import com.muzhou.droidagent.data.SecretCryptoException
 import com.muzhou.droidagent.data.SessionStore
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -16,6 +20,22 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
+private object FakeSecretCipher : SecretCipher {
+    private const val PREFIX = "test:"
+
+    override fun encryptOrNull(plain: String): String? =
+        if (plain.isEmpty()) "" else PREFIX + java.util.Base64.getEncoder()
+            .encodeToString(plain.toByteArray(Charsets.UTF_8))
+
+    override fun decryptOrNull(stored: String): String? = when {
+        stored.isEmpty() -> ""
+        stored.startsWith(PREFIX) -> runCatching {
+            String(java.util.Base64.getDecoder().decode(stored.removePrefix(PREFIX)), Charsets.UTF_8)
+        }.getOrNull()
+        else -> stored
+    }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class SessionStoreTest {
@@ -26,6 +46,7 @@ class SessionStoreTest {
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
         context.deleteDatabase("droidagent.db")
+        SecretCrypto.cipher = FakeSecretCipher
         store = SessionStore(context)
     }
 
@@ -33,6 +54,7 @@ class SessionStoreTest {
     fun tearDown() {
         store.close()
         context.deleteDatabase("droidagent.db")
+        SecretCrypto.cipher = AndroidSecretCipher
     }
 
     @Test
@@ -90,7 +112,25 @@ class SessionStoreTest {
         ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else "" }
 
         assertFalse("MCP 请求头不应以明文落库", raw.contains("Bearer test-secret"))
-        assertEquals(1, store.listMcpServers().size)
+        val servers = store.listMcpServers()
+        assertEquals(1, servers.size)
+        assertEquals("Bearer test-secret", servers.single().headers["Authorization"])
+    }
+
+    @Test(expected = SecretCryptoException::class)
+    fun mcpHeaderEncryptionFailureAbortsSave() {
+        SecretCrypto.cipher = object : SecretCipher {
+            override fun encryptOrNull(plain: String): String? = null
+            override fun decryptOrNull(stored: String): String? = stored
+        }
+        store.saveMcpServer(
+            McpServerConfig(
+                id = "mcp_test",
+                name = "Test",
+                url = "https://example.com/mcp",
+                headers = mapOf("Authorization" to "Bearer test-secret"),
+            ),
+        )
     }
 
     @Test

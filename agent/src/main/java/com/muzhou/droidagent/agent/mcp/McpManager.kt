@@ -5,6 +5,7 @@ import com.muzhou.droidagent.agent.tool.AgentTool
 import com.muzhou.droidagent.agent.tool.ToolContext
 import com.muzhou.droidagent.agent.tool.ToolResult
 import com.muzhou.droidagent.agent.tool.Schemas
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,30 +13,52 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 
+private const val MAX_TOOL_TEXT = 60_000
+
 class McpManager(
     private val httpFactory: () -> okhttp3.OkHttpClient = { HttpMcpClient.defaultHttp() },
 ) {
     private val clients = LinkedHashMap<String, HttpMcpClient>()
     private val mutex = Mutex()
+    private val reloadMutex = Mutex()
     private val _states = MutableStateFlow<List<McpServerState>>(emptyList())
     val states: StateFlow<List<McpServerState>> = _states.asStateFlow()
 
-    suspend fun reload(configs: List<McpServerConfig>) = mutex.withLock {
+    suspend fun reload(configs: List<McpServerConfig>) = reloadMutex.withLock {
         val enabled = configs.filter { it.enabled }
-        val removed = clients.keys.filter { id -> enabled.none { it.id == id } }
-        removed.forEach { id -> clients.remove(id)?.close() }
-        _states.value = enabled.map { McpServerState(it) }
-        for (config in enabled) {
-            val old = clients[config.id]
-            if (old != null && !old.matches(config)) {
-                runCatching { old.close() }
-                clients.remove(config.id)
+        val toClose = ArrayList<HttpMcpClient>()
+        val toConnect = ArrayList<Pair<McpServerConfig, HttpMcpClient>>()
+        mutex.withLock {
+            val removed = clients.keys.filter { id -> enabled.none { it.id == id } }
+            removed.forEach { id -> clients.remove(id)?.let(toClose::add) }
+            _states.value = enabled.map { McpServerState(it) }
+            for (config in enabled) {
+                val old = clients[config.id]
+                if (old != null && !old.matches(config)) {
+                    toClose.add(old)
+                    clients.remove(config.id)
+                }
+                val client = clients.getOrPut(config.id) { HttpMcpClient(config, httpFactory()) }
+                toConnect.add(config to client)
             }
-            val client = clients.getOrPut(config.id) { HttpMcpClient(config, httpFactory()) }
+        }
+        // 网络连接放在锁外，避免 callTool 被长时间阻塞。
+        toClose.forEach {
+            try {
+                it.close()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // 关闭旧连接失败不影响重连。
+            }
+        }
+        for ((config, client) in toConnect) {
             try {
                 client.connect()
                 val tools = client.listTools()
                 updateState(config.id) { it.copy(connected = true, tools = tools, error = null) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 updateState(config.id) {
                     it.copy(connected = false, tools = emptyList(), error = e.message ?: "connection failed")
@@ -44,10 +67,22 @@ class McpManager(
         }
     }
 
-    suspend fun closeAll() = mutex.withLock {
-        clients.values.forEach { runCatching { it.close() } }
-        clients.clear()
-        _states.value = emptyList()
+    suspend fun closeAll() = reloadMutex.withLock {
+        val toClose = mutex.withLock {
+            val copy = clients.values.toList()
+            clients.clear()
+            _states.value = emptyList()
+            copy
+        }
+        toClose.forEach {
+            try {
+                it.close()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // 关闭失败不影响清理状态。
+            }
+        }
     }
 
     fun tools(): List<AgentTool> {
@@ -108,11 +143,18 @@ class McpManager(
                 }
                 result.structuredContent?.takeIf { it.isNotEmpty() }?.let { append(it.toString()) }
             }.trim()
+            val clipped = if (text.length > MAX_TOOL_TEXT) {
+                text.take(MAX_TOOL_TEXT) + "\n…（MCP 输出已截断）"
+            } else {
+                text
+            }
             ToolResult(
-                content = text.ifEmpty { "(MCP tool succeeded with no text output)" },
+                content = clipped.ifEmpty { "(MCP tool succeeded with no text output)" },
                 isError = result.isError == true,
                 summary = "MCP · ${state.config.name}",
             )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             ToolResult(
                 strings.mcpCallFailed(e.message),

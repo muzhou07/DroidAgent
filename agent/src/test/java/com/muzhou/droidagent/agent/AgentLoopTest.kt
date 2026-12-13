@@ -22,6 +22,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -122,13 +123,26 @@ class AgentLoopTest {
         assertTrue(harness.client.requests.isEmpty())
     }
 
+    @Test
+    fun interruptedStreamDoesNotCommitPartialToolCalls() = runBlocking {
+        val harness = harness(emptyList(), failFirst = true)
+        val history = mutableListOf(ChatMessage.user("hi"))
+
+        harness.loop.run(history)
+
+        assertTrue(harness.events.any { it is AgentEvent.Error && it.fatal })
+        assertFalse("残缺 toolCalls 不应进入历史", history.any { !it.toolCalls.isNullOrEmpty() })
+        assertFalse("残缺 toolCalls 不应被提交", harness.committed.any { !it.message.toolCalls.isNullOrEmpty() })
+    }
+
     private fun harness(
         responses: List<List<LlmEvent>>,
         mutating: Boolean = false,
         permissionMode: PermissionMode = PermissionMode.AUTO,
         approval: ApprovalHandler = ApprovalHandler { ApprovalDecision.ALLOW_ONCE },
+        failFirst: Boolean = false,
     ): Harness {
-        val client = FakeClient(responses.toMutableList())
+        val client = FakeClient(responses.toMutableList(), failFirst)
         val echo = EchoTool(mutating)
         val events = mutableListOf<AgentEvent>()
         val committed = mutableListOf<CommittedMessage>()
@@ -177,6 +191,7 @@ class AgentLoopTest {
 
     private class FakeClient(
         private val responses: MutableList<List<LlmEvent>>,
+        private val failFirst: Boolean = false,
     ) : LlmClient {
         val requests = mutableListOf<List<ChatMessage>>()
 
@@ -187,6 +202,10 @@ class AgentLoopTest {
             onEvent: suspend (LlmEvent) -> Unit,
         ) {
             requests += messages
+            if (failFirst && requests.size == 1) {
+                onEvent(LlmEvent.ToolDelta(0, "call_1", "echo", "{\"text\":\"pi"))
+                throw IllegalStateException("connection reset")
+            }
             val events = if (responses.isEmpty()) {
                 listOf(LlmEvent.Finished("stop"))
             } else {

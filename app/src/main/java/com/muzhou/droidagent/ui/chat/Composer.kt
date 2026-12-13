@@ -6,6 +6,7 @@ import com.muzhou.droidagent.R
 import com.muzhou.droidagent.ui.components.MiuixDropdownMenu
 import com.muzhou.droidagent.ui.components.MiuixMenuItem
 import com.muzhou.droidagent.ui.components.MiuixMenuPlacement
+import com.muzhou.droidagent.ui.reasoningEffortLabel
 import com.muzhou.droidagent.ui.theme.DsTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -329,7 +330,7 @@ private fun ReasoningChip(
             )
             Spacer(Modifier.width(4.dp))
             Text(
-                text = stringResource(R.string.chat_thinking_chip, effort.label),
+                text = stringResource(R.string.chat_thinking_chip, reasoningEffortLabel(effort)),
                 fontSize = 11.sp,
                 color = if (enabled) colors.textSecondary else colors.textTertiary,
                 maxLines = 1,
@@ -350,7 +351,7 @@ private fun ReasoningChip(
         ) {
             ReasoningEffort.entries.forEach { option ->
                 MiuixMenuItem(
-                    text = option.label,
+                    text = reasoningEffortLabel(option),
                     selected = option == effort,
                     onClick = {
                         expanded = false

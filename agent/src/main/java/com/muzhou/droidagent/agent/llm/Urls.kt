@@ -17,9 +17,5 @@ fun normalizeBaseUrl(raw: String): String {
     }
 }
 
-/** https 失败时用于回退的 http 地址；非 https 返回 null。 */
-fun httpFallbackUrl(raw: String): String? {
-    val value = raw.trim()
-    if (!value.startsWith("https://", ignoreCase = true)) return null
-    return "http://" + value.substring("https://".length)
-}
+// 不再提供 https -> http 的自动回退：TLS 失败、连接重置或超时都可能被网络层利用，
+// 把 API Key、请求头和对话历史以明文重发。需要明文 HTTP 的用户应显式填写 http:// 地址。

@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -21,10 +22,15 @@ class SettingsViewModel(
     private val container: AppContainer,
 ) : ViewModel() {
     val settings = container.settings.settings
+    val settingsState = container.settings.settingsState
+    val settingsLoaded = container.settings.settingsLoaded
+    val secretsUnavailable = container.settings.secretsUnavailable
     val mcpStates = container.mcp.states
 
     private val _mcpServers = MutableStateFlow<List<McpServerConfig>>(emptyList())
     val mcpServers: StateFlow<List<McpServerConfig>> = _mcpServers.asStateFlow()
+    private val _saveError = MutableStateFlow(false)
+    val saveError: StateFlow<Boolean> = _saveError.asStateFlow()
     private var saveJob: Job? = null
 
     init {
@@ -34,16 +40,33 @@ class SettingsViewModel(
     fun saveSettings(settings: AppSettings, immediate: Boolean = false) {
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
-            if (!immediate) delay(300)
-            container.settings.save(settings)
+            try {
+                if (!immediate) delay(300)
+                container.settings.save(settings)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // 不把密钥内容写入日志，只提示保存失败。
+                _saveError.value = true
+            }
         }
+    }
+
+    fun consumeSaveError() {
+        _saveError.value = false
     }
 
     fun saveMcp(server: McpServerConfig) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { container.db.saveMcpServer(server) }
-            reloadServerList()
-            container.refreshMcp()
+            try {
+                withContext(Dispatchers.IO) { container.db.saveMcpServer(server) }
+                reloadServerList()
+                container.refreshMcp()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _saveError.value = true
+            }
         }
     }
 

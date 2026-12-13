@@ -10,6 +10,7 @@ import com.muzhou.droidagent.data.activeProvider
 import com.muzhou.droidagent.data.normalizeActiveProvider
 import com.muzhou.droidagent.ui.components.MiuixSlider
 import com.muzhou.droidagent.ui.components.MiuixWindowDialog
+import com.muzhou.droidagent.ui.reasoningEffortLabel
 import com.muzhou.droidagent.ui.safeBottomPadding
 import com.muzhou.droidagent.ui.theme.DsTheme
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -258,7 +259,7 @@ internal fun ModelSettingsPage(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = effort.label,
+                                text = reasoningEffortLabel(effort),
                                 fontSize = 12.5.sp,
                                 fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                                 color = if (selected) colors.textPrimary else colors.textSecondary,

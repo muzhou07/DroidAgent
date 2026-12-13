@@ -266,7 +266,7 @@ internal fun ToolSettingsPage(
                 }
                 if (tools.isEmpty()) return@forEach
                 hasResult = true
-                SectionLabel("MCP 路 ${state.config.name}")
+                SectionLabel(stringResource(R.string.mcp_tools_section, state.config.name))
                 SettingsGroup(padding = 2.dp) {
                     tools.forEachIndexed { index, tool ->
                         if (index > 0) ToolDivider()

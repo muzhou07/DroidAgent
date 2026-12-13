@@ -16,8 +16,10 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -241,34 +243,61 @@ class SettingsRepository(
         val lastWorkspaceId = stringPreferencesKey("last_workspace_id")
     }
 
-    val settings: StateFlow<AppSettings> = context.settingsDataStore.data.map { prefs ->
+    private val _secretsUnavailable = MutableStateFlow(false)
+
+    /** 密钥/提供商密文暂时无法解密；UI 用它提示用户，save 用它避免覆盖旧密文。 */
+    val secretsUnavailable: StateFlow<Boolean> = _secretsUnavailable.asStateFlow()
+
+    @Volatile private var apiKeyDecryptFailed = false
+    @Volatile private var providersDecryptFailed = false
+    @Volatile private var tavilyDecryptFailed = false
+    @Volatile private var headersDecryptFailed = false
+
+    /** null 表示 DataStore 尚未完成首次读取；UI 必须等它非空后再初始化 draft。 */
+    val settingsState: StateFlow<AppSettings?> = context.settingsDataStore.data.map { prefs ->
         // 只有旧版本实际写入过 base_url 才迁移为提供商；全新安装不应凭空生成 DeepSeek 提供商，
         // 否则首次启动引导会被误判为“已配置”。
         val storedBaseUrl = prefs[Keys.baseUrl]
         val legacyBaseUrl = storedBaseUrl ?: "https://api.deepseek.com/v1"
-        val legacyApiKey = SecretCrypto.decrypt(prefs[Keys.apiKey].orEmpty())
         val legacyModel = prefs[Keys.model] ?: "deepseek-flash"
-        val stored = run {
-            val used = HashSet<String>()
-            decodeProviders(SecretCrypto.decrypt(prefs[Keys.providers].orEmpty()))
-                .map { upgradeProviderName(it) }
-                .map { provider ->
-                    var candidate = provider.name
-                    var suffix = 2
-                    while (!used.add(candidate.lowercase())) {
-                        candidate = "${provider.name} $suffix"
-                        suffix++
+
+        val apiKeyRaw = prefs[Keys.apiKey].orEmpty()
+        val apiKeyPlain = if (apiKeyRaw.isEmpty()) "" else SecretCrypto.decryptOrNull(apiKeyRaw)
+        apiKeyDecryptFailed = apiKeyRaw.isNotEmpty() && apiKeyPlain == null
+        val legacyApiKey = apiKeyPlain.orEmpty()
+
+        val providersRaw = prefs[Keys.providers].orEmpty()
+        val providersPlain = if (providersRaw.isBlank()) "" else SecretCrypto.decryptOrNull(providersRaw)
+        providersDecryptFailed = providersRaw.isNotBlank() && providersPlain == null
+        val stored = if (providersPlain == null) {
+            emptyList()
+        } else {
+            run {
+                val used = HashSet<String>()
+                decodeProviders(providersPlain)
+                    .map { upgradeProviderName(it) }
+                    .map { provider ->
+                        var candidate = provider.name
+                        var suffix = 2
+                        while (!used.add(candidate.lowercase())) {
+                            candidate = "${provider.name} $suffix"
+                            suffix++
+                        }
+                        if (candidate == provider.name) provider else provider.copy(name = candidate)
                     }
-                    if (candidate == provider.name) provider else provider.copy(name = candidate)
-                }
+            }
         }
-        val providers = migrateProviders(
-            stored = stored,
-            storedBaseUrl = storedBaseUrl,
-            legacyApiKey = legacyApiKey,
-            legacyModel = legacyModel,
-            providersCleared = prefs[Keys.providersCleared] == true,
-        )
+        val providers = if (providersPlain == null) {
+            emptyList()
+        } else {
+            migrateProviders(
+                stored = stored,
+                storedBaseUrl = storedBaseUrl,
+                legacyApiKey = legacyApiKey,
+                legacyModel = legacyModel,
+                providersCleared = prefs[Keys.providersCleared] == true,
+            )
+        }
         val provider = providers.firstOrNull {
             it.id == prefs[Keys.activeProviderId] && it.enabled && it.models.isNotEmpty()
         }
@@ -279,13 +308,22 @@ class SettingsRepository(
             ?.takeIf { model -> provider?.models?.contains(model) == true }
             ?: provider?.models?.firstOrNull()
             ?: if (providers.isEmpty()) legacyModel else ""
+        val tavilyRaw = prefs[Keys.tavilyKey].orEmpty()
+        val tavilyPlain = if (tavilyRaw.isEmpty()) "" else SecretCrypto.decryptOrNull(tavilyRaw)
+        tavilyDecryptFailed = tavilyRaw.isNotEmpty() && tavilyPlain == null
+        val tavilyKey = tavilyPlain.orEmpty()
+        val headersRaw = prefs[Keys.extraHeaders].orEmpty()
+        val headersPlain = if (headersRaw.isEmpty()) "" else SecretCrypto.decryptOrNull(headersRaw)
+        headersDecryptFailed = headersRaw.isNotEmpty() && headersPlain == null
+        _secretsUnavailable.value =
+            apiKeyDecryptFailed || providersDecryptFailed || tavilyDecryptFailed || headersDecryptFailed
         AppSettings(
-            baseUrl = provider?.baseUrl ?: legacyBaseUrl,
-            apiKey = provider?.apiKey ?: legacyApiKey,
-            model = currentModel,
+            baseUrl = if (providersDecryptFailed) "" else provider?.baseUrl ?: legacyBaseUrl,
+            apiKey = if (providersDecryptFailed) "" else provider?.apiKey ?: legacyApiKey,
+            model = if (providersDecryptFailed) "" else currentModel,
             providers = providers,
-            activeProviderId = provider?.id.orEmpty(),
-            activeModel = currentModel,
+            activeProviderId = if (providersDecryptFailed) "" else provider?.id.orEmpty(),
+            activeModel = if (providersDecryptFailed) "" else currentModel,
             agentMode = runCatching {
                 AgentMode.valueOf(prefs[Keys.agentMode] ?: AgentMode.ACTION.name)
             }.getOrDefault(AgentMode.ACTION),
@@ -300,43 +338,81 @@ class SettingsRepository(
             contextWindow = prefs[Keys.contextWindow] ?: 64_000,
             maxIterations = prefs[Keys.maxIterations] ?: 40,
             systemExtra = prefs[Keys.systemExtra].orEmpty(),
-            tavilyApiKey = SecretCrypto.decrypt(prefs[Keys.tavilyKey].orEmpty()),
+            tavilyApiKey = tavilyKey,
             termuxEnabled = prefs[Keys.termux] ?: false,
             parallelSubAgents = prefs[Keys.parallelSubAgents] ?: false,
             maxParallelSubAgents = prefs[Keys.maxParallelSubAgents] ?: 3,
             theme = runCatching {
                 ThemeMode.valueOf(prefs[Keys.theme] ?: ThemeMode.SYSTEM.name)
             }.getOrDefault(ThemeMode.SYSTEM),
-            extraHeaders = decodeHeaders(SecretCrypto.decrypt(prefs[Keys.extraHeaders].orEmpty())),
+            extraHeaders = if (headersPlain == null) emptyMap() else decodeHeaders(headersPlain),
             disabledTools = prefs[Keys.disabledTools] ?: emptySet(),
             toolHintDismissed = prefs[Keys.toolHintDismissed] ?: false,
             onboardingDone = prefs[Keys.onboardingDone] ?: false,
         )
-    }.stateIn(scope, SharingStarted.Eagerly, AppSettings())
+    }.stateIn(scope, SharingStarted.Eagerly, null)
+
+    val settings: StateFlow<AppSettings> = settingsState
+        .map { it ?: AppSettings() }
+        .stateIn(scope, SharingStarted.Eagerly, AppSettings())
 
     /** null 表示 DataStore 尚未读取完成，避免冷启动时先闪一下引导页。 */
     val onboardingDone: StateFlow<Boolean?> = context.settingsDataStore.data
         .map { prefs -> prefs[Keys.onboardingDone] ?: false }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
+    /** false 表示 Settings 仍是默认值，不能让 UI 用默认值覆盖真实配置。 */
+    val settingsLoaded: StateFlow<Boolean> = settingsState
+        .map { it != null }
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
+    /**
+     * 保存设置。所有密钥先完成加密，任何一项失败都整体中止，避免出现
+     * “元数据已写、密文没写”的半更新状态。
+     *
+     * 若某项密文本次读取失败，则保留该项旧密文，除非用户明确填入了新值。
+     */
     suspend fun save(settings: AppSettings) {
         val normalized = settings.normalizeActiveProvider()
         val provider = normalized.activeProvider()
         val model = normalized.activeModelName().trim()
         val hasProviders = normalized.providers.isNotEmpty()
+
+        val apiKeyPlain = if (hasProviders) provider?.apiKey.orEmpty() else ""
+        val preserveApiKey = (apiKeyDecryptFailed || providersDecryptFailed) && apiKeyPlain.isEmpty()
+        val preserveProviders = providersDecryptFailed && !hasProviders
+
+        val tavilyPlain = settings.tavilyApiKey.trim()
+        val preserveTavily = tavilyDecryptFailed && tavilyPlain.isEmpty()
+        val headersPlain = encodeHeaders(settings.extraHeaders)
+        val preserveHeaders = headersDecryptFailed && headersPlain.isEmpty()
+
+        val apiKeyEncrypted = if (preserveApiKey) null else encryptSecret(apiKeyPlain)
+        val providersEncrypted = if (preserveProviders) {
+            null
+        } else {
+            encryptSecret(encodeProviders(normalized.providers))
+        }
+        val tavilyEncrypted = if (preserveTavily) null else encryptSecret(tavilyPlain)
+        val headersEncrypted = if (preserveHeaders) null else encryptSecret(headersPlain)
+
         context.settingsDataStore.edit { prefs ->
-            // 兼容字段：有提供商时同步当前值；没有提供商时写空，避免下次启动把旧配置重新迁移成提供商。
-            prefs[Keys.baseUrl] = if (hasProviders) {
-                provider?.baseUrl?.takeIf { it.isNotBlank() }.orEmpty()
-            } else {
-                ""
+            if (!preserveProviders) {
+                // 兼容字段：有提供商时同步当前值；没有提供商时写空，避免下次启动把旧配置重新迁移成提供商。
+                prefs[Keys.baseUrl] = if (hasProviders) {
+                    provider?.baseUrl?.takeIf { it.isNotBlank() }.orEmpty()
+                } else {
+                    ""
+                }
+                prefs[Keys.model] = if (hasProviders) model else ""
+                prefs[Keys.activeProviderId] = normalized.activeProviderId
+                prefs[Keys.activeModel] = normalized.activeModel
             }
-            storeSecret(prefs, Keys.apiKey, if (hasProviders) provider?.apiKey.orEmpty() else "")
-            prefs[Keys.model] = if (hasProviders) model else ""
-            storeSecret(prefs, Keys.providers, encodeProviders(normalized.providers))
-            prefs[Keys.providersCleared] = !hasProviders
-            prefs[Keys.activeProviderId] = normalized.activeProviderId
-            prefs[Keys.activeModel] = normalized.activeModel
+            apiKeyEncrypted?.let { prefs[Keys.apiKey] = it }
+            providersEncrypted?.let {
+                prefs[Keys.providers] = it
+                prefs[Keys.providersCleared] = !hasProviders
+            }
             prefs[Keys.agentMode] = settings.agentMode.name
             prefs[Keys.reasoningEffort] = settings.reasoningEffort.name
             prefs[Keys.temperature] = settings.temperature
@@ -345,16 +421,22 @@ class SettingsRepository(
             prefs[Keys.contextWindow] = settings.contextWindow
             prefs[Keys.maxIterations] = settings.maxIterations
             prefs[Keys.systemExtra] = settings.systemExtra
-            storeSecret(prefs, Keys.tavilyKey, settings.tavilyApiKey.trim())
+            tavilyEncrypted?.let { prefs[Keys.tavilyKey] = it }
             prefs[Keys.termux] = settings.termuxEnabled
             prefs[Keys.parallelSubAgents] = settings.parallelSubAgents
             prefs[Keys.maxParallelSubAgents] = settings.maxParallelSubAgents.coerceAtLeast(1)
             prefs[Keys.theme] = settings.theme.name
-            storeSecret(prefs, Keys.extraHeaders, encodeHeaders(settings.extraHeaders))
+            headersEncrypted?.let { prefs[Keys.extraHeaders] = it }
             prefs[Keys.disabledTools] = settings.disabledTools
             prefs[Keys.toolHintDismissed] = settings.toolHintDismissed
             prefs[Keys.onboardingDone] = normalized.onboardingDone
         }
+    }
+
+    private fun encryptSecret(plain: String): String {
+        if (plain.isEmpty()) return ""
+        return SecretCrypto.encryptOrNull(plain)
+            ?: throw SecretCryptoException("Keystore is unavailable; settings were not saved")
     }
 
     /** 把旧版本遗留的明文/Base64 密钥迁移为 Keystore 密文。 */
@@ -369,20 +451,6 @@ class SettingsRepository(
                 if (encrypted.isNotEmpty()) prefs[key] = encrypted
             }
         }
-    }
-
-    private fun storeSecret(
-        prefs: androidx.datastore.preferences.core.MutablePreferences,
-        key: Preferences.Key<String>,
-        plain: String,
-    ) {
-        if (plain.isEmpty()) {
-            prefs[key] = ""
-            return
-        }
-        val encrypted = SecretCrypto.encrypt(plain)
-        // Keystore 不可用时保持原有密文，绝不回退为明文/Base64。
-        if (encrypted.isNotEmpty()) prefs[key] = encrypted
     }
 
     suspend fun lastWorkspaceId(): String? =
@@ -404,34 +472,41 @@ class SettingsRepository(
     }
 }
 
-object SecretCrypto {
-    private const val ALIAS = "droidagent_secret_key_v1"
-    const val VERSION = "v1:"
-    private const val BASE64_VERSION = "b64:"
+/** 密钥或 Keystore 不可用。调用方必须中止写入，不能静默覆盖旧密文。 */
+class SecretCryptoException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-    fun encrypt(plain: String): String {
+internal interface SecretCipher {
+    fun encryptOrNull(plain: String): String?
+    fun decryptOrNull(stored: String): String?
+}
+
+private const val SECRET_ALIAS = "droidagent_secret_key_v1"
+private const val BASE64_VERSION = "b64:"
+
+internal object AndroidSecretCipher : SecretCipher {
+    override fun encryptOrNull(plain: String): String? {
         if (plain.isEmpty()) return ""
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
             val iv = cipher.iv
             val encrypted = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-            VERSION + Base64.encodeToString(iv + encrypted, Base64.NO_WRAP)
+            SecretCrypto.VERSION + Base64.encodeToString(iv + encrypted, Base64.NO_WRAP)
         } catch (_: Exception) {
             // Fail closed: never fall back to plaintext/Base64 storage if Keystore is unavailable.
-            ""
+            null
         }
     }
 
-    fun decrypt(stored: String): String {
+    override fun decryptOrNull(stored: String): String? {
         if (stored.isEmpty()) return ""
         return try {
             when {
                 stored.startsWith(BASE64_VERSION) ->
                     String(Base64.decode(stored.removePrefix(BASE64_VERSION), Base64.NO_WRAP), Charsets.UTF_8)
-                stored.startsWith(VERSION) -> {
-                    val bytes = Base64.decode(stored.removePrefix(VERSION), Base64.NO_WRAP)
-                    if (bytes.size < 13) return ""
+                stored.startsWith(SecretCrypto.VERSION) -> {
+                    val bytes = Base64.decode(stored.removePrefix(SecretCrypto.VERSION), Base64.NO_WRAP)
+                    if (bytes.size < 13) return null
                     val iv = bytes.copyOfRange(0, 12)
                     val payload = bytes.copyOfRange(12, bytes.size)
                     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -441,17 +516,18 @@ object SecretCrypto {
                 else -> stored
             }
         } catch (_: Exception) {
-            ""
+            null
         }
     }
 
+    @Synchronized
     private fun getOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (keyStore.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        (keyStore.getEntry(SECRET_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
         val generator = KeyGenerator.getInstance("AES", "AndroidKeyStore")
         generator.init(
             android.security.keystore.KeyGenParameterSpec.Builder(
-                ALIAS,
+                SECRET_ALIAS,
                 android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or
                     android.security.keystore.KeyProperties.PURPOSE_DECRYPT,
             )
@@ -462,4 +538,22 @@ object SecretCrypto {
         )
         return generator.generateKey()
     }
+}
+
+object SecretCrypto {
+    const val VERSION = "v1:"
+
+    /** 测试可替换；生产默认使用 Android Keystore。 */
+    @Volatile
+    internal var cipher: SecretCipher = AndroidSecretCipher
+
+    /** 加密失败返回 null；空字符串只代表“没有值”。 */
+    fun encryptOrNull(plain: String): String? = cipher.encryptOrNull(plain)
+
+    fun encrypt(plain: String): String = encryptOrNull(plain) ?: ""
+
+    /** 解密失败返回 null，用于区分“空值”和“密钥/密文损坏”。 */
+    fun decryptOrNull(stored: String): String? = cipher.decryptOrNull(stored)
+
+    fun decrypt(stored: String): String = decryptOrNull(stored) ?: ""
 }

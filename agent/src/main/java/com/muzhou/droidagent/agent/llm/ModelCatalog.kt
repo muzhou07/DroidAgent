@@ -7,7 +7,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -15,6 +14,8 @@ import java.util.concurrent.TimeUnit
  * 仅用于设置页填充模型候选，手动添加的模型始终保留。
  */
 object ModelCatalog {
+    private const val MAX_RESPONSE_BYTES = 2L * 1024 * 1024
+
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -33,12 +34,8 @@ object ModelCatalog {
         val normalized = normalizeBaseUrl(baseUrl)
         require(normalized.isNotBlank()) { "Base URL is empty" }
         val root = normalized.trimEnd('/')
-        return try {
-            requestModels("$root/models", apiKey, extraHeaders)
-        } catch (error: IOException) {
-            val fallback = httpFallbackUrl(normalized) ?: throw error
-            requestModels("${fallback.trimEnd('/')}/models", apiKey, extraHeaders)
-        }
+        // 只使用用户配置的地址，禁止 TLS 失败后自动降级到明文 HTTP。
+        return requestModels("$root/models", apiKey, extraHeaders)
     }
 
     private fun requestModels(
@@ -52,7 +49,7 @@ object ModelCatalog {
             if (key.isNotBlank() && value.isNotBlank()) builder.header(key, value)
         }
         client.newCall(builder.build()).execute().use { response ->
-            val body = response.body?.string().orEmpty()
+            val body = response.peekBody(MAX_RESPONSE_BYTES).string()
             if (!response.isSuccessful) {
                 error("HTTP ${response.code}: ${body.take(300)}")
             }

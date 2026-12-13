@@ -34,6 +34,8 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -86,6 +88,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -135,6 +138,13 @@ fun ChatScreen(
     val expandedReasoning = remember(state.session?.id) { mutableStateMapOf<String, Boolean>() }
     var roundUsage by remember { mutableStateOf<RoundUsageData?>(null) }
     var showSessionStats by remember { mutableStateOf(false) }
+    var userAtBottom by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
+            .collect { (scrolling, canScrollForward) ->
+                if (scrolling) userAtBottom = !canScrollForward
+            }
+    }
 
     LaunchedEffect(attachmentNotice) {
         val notice = attachmentNotice ?: return@LaunchedEffect
@@ -155,10 +165,13 @@ fun ChatScreen(
     }
     LaunchedEffect(state.session?.id, state.items.size, streamSize, state.error) {
         if (state.items.isNotEmpty() || state.error != null) {
-            val followLatest = !listState.canScrollForward ||
+            val followLatest = userAtBottom || !listState.canScrollForward ||
                 state.items.lastOrNull() is ChatItem.User ||
                 state.error != null
-            if (followLatest) listState.scrollToBottom()
+            if (followLatest) {
+                listState.scrollToBottom()
+                userAtBottom = true
+            }
         }
     }
 
@@ -337,6 +350,7 @@ fun ChatScreen(
                 onOpenFiles = onOpenFiles,
                 onOpenTerminal = onOpenTerminal,
             )
+            state.secretWarning?.let { warning -> ErrorLine(warning) }
             Box(Modifier.weight(1f)) {
                 if (state.items.isEmpty() && state.error == null) {
                     val greetingRes = remember(state.session?.id) { NEW_CHAT_GREETINGS.random() }
@@ -408,7 +422,12 @@ fun ChatScreen(
                 ScrollToBottomButton(
                     visible = state.items.isNotEmpty() && listState.canScrollForward,
                     modifier = Modifier.align(Alignment.BottomEnd),
-                    onClick = { scope.launch { listState.animateScrollToBottom() } },
+                    onClick = {
+                        scope.launch {
+                            listState.animateScrollToBottom()
+                            userAtBottom = true
+                        }
+                    },
                 )
             }
             if (state.todo.isNotEmpty()) {
@@ -558,6 +577,9 @@ private fun ChatTopBar(
                     }
                 }
             } else {
+                IconButton(onClick = onNewSession) {
+                    Icon(Icons.Outlined.Add, contentDescription = stringResource(R.string.chat_new_session), tint = colors.textSecondary)
+                }
                 IconButton(onClick = onOpenFiles) {
                     Icon(Icons.Outlined.FolderOpen, contentDescription = stringResource(R.string.chat_files), tint = colors.textSecondary)
                 }
@@ -569,6 +591,7 @@ private fun ChatTopBar(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UserMessage(item: ChatItem.User) {
     val colors = DsTheme.colors
@@ -593,7 +616,10 @@ private fun UserMessage(item: ChatItem.User) {
                 }
                 if (item.attachments.isNotEmpty() || item.imageCount > 0) {
                     Spacer(Modifier.size(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         if (item.imageCount > 0) {
                             AttachmentBadge(
                                 icon = Icons.Outlined.Image,

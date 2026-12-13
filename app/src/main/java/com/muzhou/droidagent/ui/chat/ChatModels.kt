@@ -62,6 +62,8 @@ data class ChatUiState(
     val items: List<ChatItem> = emptyList(),
     val isRunning: Boolean = false,
     val error: String? = null,
+    /** 密钥/提供商密文无法解密时的常驻提示，设置页与聊天页都会展示。 */
+    val secretWarning: String? = null,
     val todo: List<TodoItem> = emptyList(),
     val pendingApproval: ApprovalRequest? = null,
     val usage: Usage? = null,

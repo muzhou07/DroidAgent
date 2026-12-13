@@ -229,7 +229,7 @@ fun DroidAgentRoot(container: AppContainer) {
                     val workspace = state.workspace
                     val path = Uri.decode(entry.arguments?.getString("path").orEmpty())
                     if (workspace == null || path.isBlank()) {
-                        LoadingPane(stringResource(R.string.open_file_failed))
+                        LoadingPane(stringResource(R.string.open_file_failed), showSpinner = false)
                     } else {
                         FileEditorScreen(
                             workspace = workspace,
@@ -286,6 +286,7 @@ fun DroidAgentRoot(container: AppContainer) {
         }
 
         if (searchOverlayMounted) {
+            if (searchOverlayAlpha.value > 0.01f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -301,6 +302,7 @@ fun DroidAgentRoot(container: AppContainer) {
                     },
                     onDismiss = { searching = false },
                 )
+            }
             }
         }
 
@@ -318,13 +320,15 @@ fun DroidAgentRoot(container: AppContainer) {
 }
 
 @Composable
-private fun LoadingPane(text: String) {
+private fun LoadingPane(text: String, showSpinner: Boolean = true) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         androidx.compose.foundation.layout.Column(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            CircularProgressIndicator()
-            androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp))
+            if (showSpinner) {
+                CircularProgressIndicator()
+                androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp))
+            }
             Text(text)
         }
     }

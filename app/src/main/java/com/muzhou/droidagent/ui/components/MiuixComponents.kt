@@ -100,6 +100,7 @@ fun MiuixWindowDialog(
     modifier: Modifier = Modifier,
     dismissText: String? = null,
     confirmEnabled: Boolean = true,
+    confirmDanger: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = DsTheme.colors
@@ -196,7 +197,7 @@ fun MiuixWindowDialog(
                                     enabled = confirmEnabled,
                                     modifier = Modifier.weight(if (dismissText == null) 1f else 1.25f),
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = colors.brand,
+                                        containerColor = if (confirmDanger) colors.danger else colors.brand,
                                         contentColor = Color.White,
                                     ),
                                 ) {

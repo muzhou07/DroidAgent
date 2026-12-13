@@ -2,7 +2,10 @@ package com.muzhou.droidagent.agent.mcp
 
 import com.muzhou.droidagent.agent.util.AgentJson
 import com.muzhou.droidagent.agent.util.truncateTail
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -99,7 +102,7 @@ class HttpMcpClient(
 
     suspend fun close() = mutex.withLock {
         if (sessionId != null) {
-            runCatching {
+            try {
                 withContext(Dispatchers.IO) {
                     val request = Request.Builder()
                         .url(config.url)
@@ -107,12 +110,23 @@ class HttpMcpClient(
                         .header("Mcp-Session-Id", sessionId!!)
                         .apply { config.headers.forEach { (k, v) -> header(k, v) } }
                         .build()
-                    http.newCall(request).execute().close()
+                    val call = http.newCall(request)
+                    val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
+                    try {
+                        call.execute().close()
+                    } finally {
+                        cancelHandle.dispose()
+                    }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // 关闭失败不影响本地状态清理。
             }
         }
         connected = false
         sessionId = null
+        protocolVersion = null
     }
 
     private suspend fun rpc(
@@ -155,26 +169,46 @@ class HttpMcpClient(
         config.headers.forEach { (key, value) -> if (key.isNotBlank()) requestBuilder.header(key, value) }
         sessionId?.let { requestBuilder.header("Mcp-Session-Id", it) }
         protocolVersion?.let { requestBuilder.header("MCP-Protocol-Version", it) }
-        val response: Response = try {
-            http.newCall(requestBuilder.build()).execute()
-        } catch (e: Exception) {
-            throw McpException("Unable to connect to MCP server: ${e.message}")
-        }
-        response.use { resp ->
-            resp.header("Mcp-Session-Id")?.let { sessionId = it }
-            if (!resp.isSuccessful) {
-                val body = runCatching { resp.body?.string() }.getOrNull().orEmpty()
-                throw McpException("MCP request failed HTTP ${resp.code}: ${truncateTail(body, 400)}")
+        val call = http.newCall(requestBuilder.build())
+        val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
+        try {
+            val response: Response = try {
+                call.execute()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                throw McpException("Unable to connect to MCP server: ${e.message}")
             }
-            if (isNotification || resp.code == 202 || resp.code == 204) return@withContext null
-            val contentType = resp.header("Content-Type").orEmpty().lowercase()
-            val body = resp.body ?: throw McpException("MCP response is empty")
-            if (contentType.contains("text/event-stream")) {
-                val result = readSseForId(body.source(), id)
-                result ?: throw McpException("No matching id found in MCP SSE response")
-            } else {
-                parseRpcResult(body.string())
+            response.use { resp ->
+                resp.header("Mcp-Session-Id")?.let { sessionId = it }
+                if (!resp.isSuccessful) {
+                    if (resp.code == 400 || resp.code == 404) {
+                        // 会话失效/路由不存在：下一次调用应重新 initialize。
+                        connected = false
+                        sessionId = null
+                        protocolVersion = null
+                    }
+                    val body = runCatching {
+                        resp.peekBody(MAX_RESPONSE_BYTES).string()
+                    }.getOrNull().orEmpty()
+                    throw McpException("MCP request failed HTTP ${resp.code}: ${truncateTail(body, 400)}")
+                }
+                if (isNotification || resp.code == 202 || resp.code == 204) return@withContext null
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                val body = resp.body ?: throw McpException("MCP response is empty")
+                val length = body.contentLength()
+                if (length > MAX_RESPONSE_BYTES) {
+                    throw McpException("MCP response is too large (${length} bytes)")
+                }
+                if (contentType.contains("text/event-stream")) {
+                    val result = readSseForId(body.source(), id)
+                    result ?: throw McpException("No matching id found in MCP SSE response")
+                } else {
+                    parseRpcResult(resp.peekBody(MAX_RESPONSE_BYTES).string())
+                }
             }
+        } finally {
+            cancelHandle.dispose()
         }
     }
 
@@ -183,24 +217,33 @@ class HttpMcpClient(
         expectedId: Long?,
     ): JsonObject? {
         var data = StringBuilder()
+
+        fun dispatch(): JsonObject? {
+            val raw = data.toString().trim()
+            data = StringBuilder()
+            if (raw.isEmpty() || expectedId == null) return null
+            val obj = AgentJson.parseObjectOrNull(raw) ?: return null
+            val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+            return if (id == expectedId) unwrapRpc(obj) else null
+        }
+
+        var total = 0
         while (true) {
             val line = source.readUtf8Line() ?: break
+            total += line.length + 1
+            if (total > MAX_RESPONSE_BYTES) {
+                throw McpException("MCP SSE response is too large")
+            }
             if (line.isEmpty()) {
-                val raw = data.toString().trim()
-                data = StringBuilder()
-                if (raw.isEmpty()) continue
-                val obj = AgentJson.parseObjectOrNull(raw) ?: continue
-                if (expectedId == null) continue
-                val idElement = obj["id"]
-                val idValue = (idElement as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
-                if (idValue == expectedId) return unwrapRpc(obj)
+                dispatch()?.let { return it }
                 continue
             }
             if (line.startsWith("data:")) {
                 data.append(line.removePrefix("data:").trimStart()).append('\n')
             }
         }
-        return null
+        // 某些服务器最后一条事件没有末尾空行。
+        return dispatch()
     }
 
     private fun parseRpcResult(text: String): JsonObject {
@@ -223,6 +266,7 @@ class HttpMcpClient(
     }
 
     companion object {
+        private const val MAX_RESPONSE_BYTES = 8L * 1024 * 1024
         const val LATEST_PROTOCOL = "2025-03-26"
         fun defaultHttp(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)

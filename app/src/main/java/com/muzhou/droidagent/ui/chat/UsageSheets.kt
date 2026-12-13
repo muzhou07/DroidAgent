@@ -151,7 +151,7 @@ fun SessionStatsSheet(
             StatRow(stringResource(R.string.usage_model_time), formatSeconds(data.modelTimeMs))
             StatRow(stringResource(R.string.usage_ttft), formatSeconds(data.averageTtftMs))
             StatRow(stringResource(R.string.usage_tps), if (data.tokensPerSecond > 0) {
-                String.format(Locale.US, "%.0f tok/s", data.tokensPerSecond)
+                stringResource(R.string.usage_tps_value, data.tokensPerSecond)
             } else {
                 "—"
             })
@@ -338,11 +338,7 @@ private fun ContextLegend(color: Color, label: String, tokens: Int) {
     }
 }
 
-fun formatTokensShort(tokens: Int): String = when {
-    tokens >= 1_000_000 -> String.format(Locale.US, "%.1fM", tokens / 1_000_000.0)
-    tokens >= 1_000 -> String.format(Locale.US, "%.1fK", tokens / 1_000.0)
-    else -> tokens.toString()
-}
+fun formatTokensShort(tokens: Int): String = formatCompact(tokens)
 
 fun formatInteger(value: Int): String = String.format(Locale.US, "%,d", value)
 
@@ -363,7 +359,8 @@ fun formatPercent(value: Double, decimals: Int = 1): String =
     String.format(Locale.US, "%.${decimals}f%%", value)
 
 fun formatPercentCompact(value: Double, decimals: Int = 1): String {
-    val rounded = if (decimals == 0) value.toInt().toDouble() else (value * 10).toInt() / 10.0
+    val factor = if (decimals <= 0) 1.0 else Math.pow(10.0, decimals.toDouble())
+    val rounded = kotlin.math.round(value * factor) / factor
     val actualDecimals = if (rounded % 1.0 == 0.0) 0 else decimals
-    return String.format(Locale.US, "%.${actualDecimals}f%%", value)
+    return String.format(Locale.US, "%.${actualDecimals}f%%", rounded)
 }

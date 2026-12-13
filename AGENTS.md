@@ -22,7 +22,7 @@ DroidAgent 只做一件事：把 AI Agent 以原生 Android 应用的方式做�
 
 - **形态**：原生 Android 应用，Kotlin + Jetpack Compose，不使用 Node、WebView、React Native。
 - **包名**：`com.muzhou.droidagent`；Debug 变体为 `com.muzhou.droidagent.debug`。
-- **版本**：`1.4.1`（versionCode 8）。
+- **版本**：`1.4.2`（versionCode 9）。
 - **SDK**：`minSdk 26`、`targetSdk 35`、`compileSdk 35`。
 - **工具链**：JDK 17、Gradle 8.9、AGP 8.7.3、Kotlin 2.0.21。
 - **模块**：
@@ -45,7 +45,7 @@ DroidAgent 只做一件事：把 AI Agent 以原生 Android 应用的方式做�
 7. 审批语义保持现状：
    - 三种模式：`ASK` / `AUTO` / `READ_ONLY`。
    - `ASK` 下所有 `mutating` 工具逐次弹窗，可勾选“本会话始终允许”（Shell/删除同样适用）。
-8. 底部 Sheet 使用 Material 3；弹出菜单、输入框、滑块使用 Miuix 风格。
+8. 底部 Sheet 使用 Material 3；弹窗统一使用 `MiuixWindowDialog`（危险操作 `confirmDanger = true`），弹出菜单、输入框、滑块使用 Miuix 风格。
 9. 新对话页为默认页；首条消息后由模型生成会话标题。
 10. 应用图标为蓝底白色网络节点，保留 Android 13 `monochrome` 主题图标。
 11. Plan / Action 模式：Plan 只提供只读工具与规划能力；Action 可执行完整任务。入口位于输入区思考强度左侧。
@@ -121,16 +121,17 @@ app/src/main/java/com/muzhou/droidagent/
 - 冷启动调用 `deleteEmptyDrafts()` 清理空草稿。
 
 ### 设置与密钥
-- `SettingsRepository.settings` 是全局 `StateFlow`，保存时立即写 DataStore。
+- `SettingsRepository.settingsState` 是全局可空的 `StateFlow`，UI 必须先等它非空再初始化草稿；`settings` 是其非空视图。
 - API Key / Tavily Key / 自定义请求头 / MCP 请求头必须加密存储。
-- 加密失败时**不能回退为明文**。
+- 加密失败时**不能回退为明文**，并中止本次保存；解密失败时保留旧密文，不得用空值覆盖提供商配置。
+- HTTPS 请求失败**不得自动降级为 HTTP**；需要明文服务时必须由用户显式填写 `http://`。
 
 ### 工作区与 Shell
 - `WorkspaceKind`：`LOCAL`、`EXTERNAL`、`SAF`。
-- 本地 VFS 使用 canonical path 防路径穿越；符号链接不得越界，递归删除不跟随 symlink。
+- 本地 VFS 使用 canonical path 防路径穿越；符号链接不得越界，删除/重命名 symlink 只操作链接本身，递归删除不跟随 symlink。
 - Shell：`ShellProvider` 根据工作区选择 `LocalShellExecutor` 或 `TermuxShellExecutor`。
 - Termux 需要 `allow-external-apps=true`、`termux-setup-storage`、`RUN_COMMAND` 权限；未满足时返回明确提示，不静默等待。
-- 后台任务：`ShellJobManager`，工具为 `job_list` / `job_output` / `job_kill`。
+- 后台任务：`ShellJobManager`，工具为 `job_list` / `job_output` / `job_kill`；Termux 后端把 pid/日志/返回码放在工作区共享目录，kill 通过 Termux 执行。
 
 ### MCP
 - 仅支持 Streamable HTTP（2025-03-26）。
@@ -175,6 +176,7 @@ app/src/main/java/com/muzhou/droidagent/
 - 中文文案，表达简洁，避免空泛描述。
 - 错误统一使用会话内红色消息。
 - 思考内容默认折叠；当前推理自动展开，允许同时展开多个。
+- 弹窗统一使用 `MiuixWindowDialog`（危险操作 `confirmDanger = true`），弹出菜单使用 `MiuixDropdownMenu`；底部 Sheet 仍使用 Material 3。
 - 新弹出菜单使用自定义锚点定位（4–6dp）。
 - 保持深/浅色主题颜色来自 `DsTheme.colors`，不要硬编码颜色。
 - 修改界面后同步 `docs/screenshots/`。
@@ -227,7 +229,7 @@ keyPassword=******
 ### 发布检查
 1. 更新 `README.md`（英文主文档）与 `README_zh.md`（中文）的功能、限制与测试覆盖。
 2. 更新 `SECURITY.md`（安全相关改动）。
-3. 更新 `docs/RELEASE_NOTES_v1.4.1.md`（用户可见改动、产物、签名指纹）。
+3. 更新 `docs/RELEASE_NOTES_v1.4.2.md`（用户可见改动、产物、签名指纹）。
 4. 更新 `THIRD_PARTY_NOTICES.md`（新增依赖/参考项目）。
 5. 更新截图（UI 改动）。
 6. 确认 `git status` 不包含密钥、APK、日志、数据库。
@@ -252,7 +254,7 @@ keyPassword=******
 - `README.md`：英文主文档（功能、构建、测试、限制、用法）
 - `README_zh.md`：中文版 README，与英文版保持同步
 - `SECURITY.md`：安全设计、已知风险、报告渠道
-- `docs/RELEASE_NOTES_v1.4.1.md`：版本说明与产物
+- `docs/RELEASE_NOTES_v1.4.2.md`：版本说明与产物
 - `THIRD_PARTY_NOTICES.md`：依赖与参考项目
 - `AGENTS.md`：开发流程、约束、命令
 - `docs/screenshots/`：UI 变化

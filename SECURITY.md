@@ -6,7 +6,7 @@ DroidAgent 是一个可以读写工作区、执行 Shell 并调用外部 MCP 服
 - 仓库：<https://github.com/muzhou07/DroidAgent>
 
 ## 支持的版本
-仅对最新发布版本提供安全修复，当前为 `v1.4.1`。
+仅对最新发布版本提供安全修复，当前为 `v1.4.2`。
 
 ## 报告漏洞
 优先使用 GitHub 私有漏洞报告：
@@ -20,11 +20,11 @@ DroidAgent 是一个可以读写工作区、执行 Shell 并调用外部 MCP 服
 - 建议的修复方向（如有）。
 
 ## 安全设计说明
-- API Key、Tavily Key、自定义请求头与 MCP 请求头使用 Android Keystore（AES/GCM）加密存储；Keystore 不可用时不会回退为明文。应用禁用云备份与设备迁移，避免密钥随备份外流。
+- API Key、Tavily Key、自定义请求头与 MCP 请求头使用 Android Keystore（AES/GCM）加密存储；Keystore 不可用时不会回退为明文，保存会整体失败并提示。解密失败时保留旧密文，不会用空值覆盖提供商配置。应用禁用云备份与设备迁移，避免密钥随备份外流。
 - 写文件、删除、Shell、MCP 写工具默认需要用户审批；支持只读模式。在“询问”模式下勾选“本会话始终允许”会按工具名放行本会话后续调用，Shell/删除等高风险工具请谨慎勾选。
-- 工具路径被限制在工作区根目录内，拒绝 `..` 路径穿越；本地文件系统会解析符号链接并拒绝越界路径，递归删除不会跟随符号链接。
+- 工具路径被限制在工作区根目录内，拒绝 `..` 路径穿越；本地文件系统会解析符号链接并拒绝越界路径。删除/重命名 symlink 时只操作链接本身，递归删除不跟随符号链接。
 - `web_fetch` 支持任意 http(s) 地址，包括本机、内网与保留地址。
-- 模型接口支持 HTTP 与 HTTPS；HTTP 不提供传输加密。
+- 模型接口支持 HTTP 与 HTTPS；HTTP 不提供传输加密。HTTPS 请求失败时不会自动降级为 HTTP，必须由用户显式配置 `http://` 地址。
 - MCP 请求头与 URL 由用户配置，请只添加可信服务器。
 - 默认工作区通过 `WorkspaceDocumentsProvider` 注册到系统文件应用，受 `android.permission.MANAGE_DOCUMENTS` 签名权限保护，仅暴露 `filesDir/workspaces/default`，不会暴露其他应用数据或工作区。
 

@@ -323,9 +323,15 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
     }
 
     fun deleteSession(sessionId: String) = synchronized(lock) {
-        writableDatabase.delete("messages", "session_id = ?", arrayOf(sessionId))
-        writableDatabase.delete("sessions", "id = ?", arrayOf(sessionId))
-        Unit
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("messages", "session_id = ?", arrayOf(sessionId))
+            db.delete("sessions", "id = ?", arrayOf(sessionId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun listMessages(sessionId: String): List<StoredMessage> = synchronized(lock) {
@@ -410,7 +416,7 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
                 arrayOf(sessionId),
             )
             db.setTransactionSuccessful()
-            StoredMessage(id, sessionId, seq, message, createdAt)
+            StoredMessage(id, sessionId, seq, message, createdAt, usage, elapsedMs, firstTokenMs)
         } finally {
             db.endTransaction()
         }
@@ -544,14 +550,20 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
 
     fun deleteWorkspace(id: String) = synchronized(lock) {
         if (id == "default") return@synchronized
-        writableDatabase.delete("workspaces", "id = ?", arrayOf(id))
-        writableDatabase.update(
-            "sessions",
-            ContentValues().apply { put("workspace_id", "default") },
-            "workspace_id = ?",
-            arrayOf(id),
-        )
-        Unit
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("workspaces", "id = ?", arrayOf(id))
+            db.update(
+                "sessions",
+                ContentValues().apply { put("workspace_id", "default") },
+                "workspace_id = ?",
+                arrayOf(id),
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun listMcpServers(): List<McpServerConfig> = synchronized(lock) {
@@ -591,7 +603,12 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
     /** MCP 请求头常含 Bearer Token，落库前用 Keystore 加密；加密失败时丢弃而不是回退明文。 */
     private fun encryptHeaders(headers: Map<String, String>): Map<String, String> =
         headers.mapValues { (_, value) ->
-            if (value.isEmpty()) value else SecretCrypto.encrypt(value)
+            if (value.isEmpty()) {
+                value
+            } else {
+                SecretCrypto.encryptOrNull(value)
+                    ?: throw SecretCryptoException("Keystore is unavailable; MCP headers were not saved")
+            }
         }
 
     private fun decryptHeaders(headers: Map<String, String>): Map<String, String> =

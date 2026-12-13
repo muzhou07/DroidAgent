@@ -7,6 +7,8 @@ import com.muzhou.droidagent.R
 import com.muzhou.droidagent.ui.chat.ChatUiState
 import com.muzhou.droidagent.ui.components.CircleBackButton
 import com.muzhou.droidagent.ui.components.MiuixDropdownMenu
+import com.muzhou.droidagent.ui.components.MiuixTextField
+import com.muzhou.droidagent.ui.components.MiuixWindowDialog
 import com.muzhou.droidagent.ui.components.MiuixMenuItem
 import com.muzhou.droidagent.ui.components.MiuixMenuPlacement
 import com.muzhou.droidagent.ui.safeBottomPadding
@@ -47,15 +49,12 @@ import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -285,45 +284,44 @@ fun SessionDrawer(
 
     renameTarget?.let { target ->
         var value by remember(target.id) { mutableStateOf(target.title) }
-        AlertDialog(
+        MiuixWindowDialog(
+            title = stringResource(R.string.drawer_rename_title),
+            confirmText = stringResource(R.string.action_save),
+            confirmEnabled = value.isNotBlank(),
+            onConfirm = {
+                onRenameSession(target.id, value)
+                renameTarget = null
+            },
+            dismissText = stringResource(R.string.action_cancel),
             onDismissRequest = { renameTarget = null },
-            title = { Text(stringResource(R.string.drawer_rename_title)) },
-            text = {
-                OutlinedTextField(
-                    value = value,
-                    onValueChange = { value = it },
-                    singleLine = true,
-                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, lineHeight = 15.sp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    onRenameSession(target.id, value)
-                    renameTarget = null
-                }) { Text(stringResource(R.string.action_save)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text(stringResource(R.string.action_cancel)) }
-            },
-        )
+        ) {
+            MiuixTextField(
+                value = value,
+                onValueChange = { value = it },
+                label = stringResource(R.string.drawer_session_name),
+            )
+        }
     }
 
     deleteTarget?.let { target ->
-        AlertDialog(
+        MiuixWindowDialog(
+            title = stringResource(R.string.drawer_delete_title),
+            confirmText = stringResource(R.string.action_delete),
+            confirmDanger = true,
+            onConfirm = {
+                onDeleteSession(target.id)
+                deleteTarget = null
+            },
+            dismissText = stringResource(R.string.action_cancel),
             onDismissRequest = { deleteTarget = null },
-            title = { Text(stringResource(R.string.drawer_delete_title)) },
-            text = { Text(stringResource(R.string.drawer_delete_message, target.title)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    onDeleteSession(target.id)
-                    deleteTarget = null
-                }) { Text(stringResource(R.string.action_delete), color = colors.danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) { Text(stringResource(R.string.action_cancel)) }
-            },
-        )
+        ) {
+            Text(
+                stringResource(R.string.drawer_delete_message, target.title),
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                color = colors.textSecondary,
+            )
+        }
     }
 }
 

@@ -13,7 +13,7 @@ DroidAgent 是一个运行在 Android 上的开源 AI Agent。应用使用 Kotli
 - **作者**：[muzhou07](https://github.com/muzhou07)
 - **仓库**：[muzhou07/DroidAgent](https://github.com/muzhou07/DroidAgent)
 - **包名**：`com.muzhou.droidagent`
-- **版本**：`1.4.1`
+- **版本**：`1.4.2`
 - **系统要求**：Android 8.0（API 26）及以上
 - **许可**：MIT
 
@@ -60,7 +60,7 @@ DroidAgent 是一个运行在 Android 上的开源 AI Agent。应用使用 Kotli
 - 思考强度 None / Low / High / Max（默认 High），可在设置与输入区切换，通过 `reasoning_effort` 发送。
 - 输入区模型切换：从已启用提供商及其模型中选择，点「完成」后生效。
 - 首次启动进入引导页：连接提供商并选择模型、可选配置 Termux（安装状态、RUN_COMMAND 权限、可复制的配置命令）、选择默认权限模式，最后进入完成页；可跳过，不影响进入对话；已有可用配置的旧版本用户不会看到。
-- 多提供商与多模型：每个提供商保存名称、Base URL、API Key 与任意数量模型；名称必填且唯一（默认按域名生成，如 Deepseek），Base URL 缺少协议时自动补 `https://`，HTTPS 失败自动回退 HTTP。模型列表从 `GET /models` 拉取，可刷新，也可手动添加。多个提供商可同时启用；模型选择弹窗只列出已启用且有模型的提供商，状态点为绿色（连接正常）、红色（连接失败）、灰色（已关闭）。允许关闭最后一个已启用提供商；没有可用模型时明确显示，不再沿用旧模型；旧的单提供商配置会自动迁移。
+- 多提供商与多模型：每个提供商保存名称、Base URL、API Key 与任意数量模型；名称必填且唯一（默认按域名生成，如 Deepseek），Base URL 缺少协议时自动补 `https://`；HTTPS 失败会直接报错，不会自动降级为明文 HTTP。模型列表从 `GET /models` 拉取，可刷新，也可手动添加。编辑提供商弹窗中的修改只是草稿，必须点击「保存」才会写入；直接返回会丢弃修改。多个提供商可同时启用；模型选择弹窗只列出已启用且有模型的提供商，状态点为绿色（连接正常）、红色（连接失败）、灰色（已关闭）。允许关闭最后一个已启用提供商；没有可用模型时明确显示，不再沿用旧模型；旧的单提供商配置会自动迁移。
 - Plan / Action 模式切换：Plan 只进行分析、阅读、搜索与规划，运行期不注册写入与命令工具；Action 执行完整任务。输入区图标位于思考强度左侧，设置 → Agent 设置中也可切换。
 - 思考过程默认折叠；当前推理自动展开，支持同时展开多个思考块。
 - 请求失败时在会话内显示红色错误消息，并持久化到历史；错误不会发送给模型。
@@ -134,7 +134,7 @@ DroidAgent 是一个运行在 Android 上的开源 AI Agent。应用使用 Kotli
   - **自动**：全部自动执行，风险较高。
   - **只读**：运行期直接拒绝写入与命令执行工具，模型无法强行调用。
 - 审批面板展示命令、参数与 diff。
-- API Key、Tavily Key、自定义请求头与 MCP 请求头使用 Android Keystore（AES/GCM）加密保存；加密失败时不回退为明文。
+- API Key、Tavily Key、自定义请求头与 MCP 请求头使用 Android Keystore（AES/GCM）加密保存；加密失败时不回退为明文，并中止本次保存。解密失败时保留旧密文，并在设置页与聊天页提示。
 - `web_fetch` 支持任意 http(s) 地址，包括 localhost、内网与保留地址。
 - 模型 Base URL 支持 HTTP 与 HTTPS。
 - 应用禁用云备份与设备迁移。
@@ -270,7 +270,7 @@ wsl -e bash -lc 'export JAVA_HOME=/path/to/jdk17; \
 - Android 自带 Shell 为 toybox，`git`、`node`、`python` 等未必存在，可通过 Termux 扩展。
 - SAF 目录只有在能映射为本地路径且已授予所有文件权限时才能使用 Shell；文件工具不受影响。
 - 图片附件需要模型支持视觉输入。
-- 模型接口支持 HTTP 与 HTTPS；使用公网 HTTP 时 API Key 会以明文传输。
+- 模型接口支持 HTTP 与 HTTPS；使用公网 HTTP 时 API Key 会以明文传输。HTTPS 地址不会自动降级为 HTTP。
 - `web_fetch` 可访问本机与内网服务，提示注入可能诱导 Agent 读取工作区数据并外发。
 - 聊天中的链接可以触发任意 URI scheme，点击前确认来源。
 - 后台长任务受 Android 电池策略限制，建议保持前台运行。
@@ -289,7 +289,7 @@ wsl -e bash -lc 'export JAVA_HOME=/path/to/jdk17; \
 
 - [AGENTS.md](AGENTS.md)：开发指南、代码结构、约束与发布流程。
 - [SECURITY.md](SECURITY.md)：安全策略、漏洞报告与已知风险。
-- [docs/RELEASE_NOTES_v1.4.1.md](docs/RELEASE_NOTES_v1.4.1.md)：v1.4.1 发布说明。
+- [docs/RELEASE_NOTES_v1.4.2.md](docs/RELEASE_NOTES_v1.4.2.md)：v1.4.2 发布说明。
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)：第三方许可。
 
 ## 上游与致谢

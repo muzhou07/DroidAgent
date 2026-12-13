@@ -29,7 +29,6 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Switch
@@ -275,19 +274,19 @@ internal fun McpDeleteDialog(
     onConfirm: () -> Unit,
 ) {
     val colors = DsTheme.colors
-    AlertDialog(
+    MiuixWindowDialog(
+        title = stringResource(R.string.delete_mcp_title),
+        confirmText = stringResource(R.string.action_delete),
+        confirmDanger = true,
+        onConfirm = onConfirm,
+        dismissText = stringResource(R.string.action_cancel),
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.delete_mcp_title)) },
-        text = { Text(stringResource(R.string.delete_mcp_message, server.name)) },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(stringResource(R.string.action_delete), color = colors.danger)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        },
-    )
+    ) {
+        Text(
+            stringResource(R.string.delete_mcp_message, server.name),
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            color = colors.textSecondary,
+        )
+    }
 }

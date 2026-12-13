@@ -94,10 +94,29 @@ class LocalFileSystemTest {
             Files.createSymbolicLink(root.toPath().resolve("link"), target.toPath())
 
             val fs = LocalFileSystem(root)
-            runCatching { fs.delete("link", recursive = true) }
+            assertTrue(fs.delete("link", recursive = true))
+            assertFalse(
+                "越界 symlink 本身应被删除",
+                Files.exists(root.toPath().resolve("link"), java.nio.file.LinkOption.NOFOLLOW_LINKS),
+            )
             assertTrue("symlink 目标不应被删除", target.exists())
         } finally {
             outside.deleteRecursively()
         }
+    }
+
+    @Test
+    fun deleteInternalSymlinkRemovesLinkNotTarget() = runBlocking {
+        if (!System.getProperty("os.name").lowercase().contains("linux")) return@runBlocking
+        val target = File(root, "keep.txt").apply { writeText("keep") }
+        Files.createSymbolicLink(root.toPath().resolve("link"), target.toPath())
+
+        val fs = LocalFileSystem(root)
+        assertTrue(fs.delete("link", recursive = true))
+        assertTrue("symlink 目标不应被删除", target.exists())
+        assertFalse(
+            "symlink 本身应被删除",
+            Files.exists(root.toPath().resolve("link"), java.nio.file.LinkOption.NOFOLLOW_LINKS),
+        )
     }
 }

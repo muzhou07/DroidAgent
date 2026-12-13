@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.muzhou.droidagent.ui.safeBottomPadding
 import com.muzhou.droidagent.ui.safeTopPadding
@@ -71,7 +73,7 @@ fun TerminalScreen(
     val shell = remember(workspace.id, workspace.path, workspace.uri, termuxEnabled) {
         runCatching { ShellProvider(context, termuxEnabled).forWorkspace(workspace) }.getOrNull()
     }
-    var output by remember(workspace.id) {
+    var output by rememberSaveable(workspace.id) {
         val backend = shell?.backendName
         val backendLabel = when (backend) {
             null -> context.getString(R.string.term_unavailable)
@@ -79,13 +81,18 @@ fun TerminalScreen(
             else -> backend
         }
         mutableStateOf(
-            "DroidAgent Terminal\n" +
+            context.getString(R.string.term_app_title) + "\n" +
                 "${workspaceDisplayName(context, workspace)} · $backendLabel\n\n",
         )
     }
     var command by remember { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
+
+    fun appendOutput(text: String) {
+        // 限制保存到 Bundle 的终端输出大小，避免 rememberSaveable 触发 TransactionTooLarge。
+        output = (output + text).takeLast(200_000)
+    }
 
     LaunchedEffect(output) {
         scrollState.animateScrollTo(scrollState.maxValue)
@@ -95,29 +102,38 @@ fun TerminalScreen(
         val cmd = command.trim()
         if (cmd.isEmpty() || running) return
         val executor = shell
-        output += "$ $cmd\n"
+        appendOutput("$ $cmd\n")
         command = ""
         if (executor == null) {
-            output += context.getString(R.string.term_unsupported) + "\n\n"
+            appendOutput(context.getString(R.string.term_unsupported) + "\n\n")
             return
         }
         running = true
         scope.launch {
-            val result = executor.run(cmd, 300_000)
-            output += buildString {
-                append(result.combined())
-                append("\n")
-                append(
-                    context.getString(
-                        R.string.term_exit,
-                        result.exitCode,
-                        if (result.timedOut) context.getString(R.string.term_timeout) else "",
-                        result.durationMs,
-                    ),
+            try {
+                val result = executor.run(cmd, 300_000)
+                appendOutput(
+                    buildString {
+                        append(result.combined())
+                        append("\n")
+                        append(
+                            context.getString(
+                                R.string.term_exit,
+                                result.exitCode,
+                                if (result.timedOut) context.getString(R.string.term_timeout) else "",
+                                result.durationMs,
+                            ),
+                        )
+                        append("\n\n")
+                    },
                 )
-                append("\n\n")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                appendOutput(context.getString(R.string.term_run_failed, e.message.orEmpty()) + "\n\n")
+            } finally {
+                running = false
             }
-            running = false
         }
     }
 
