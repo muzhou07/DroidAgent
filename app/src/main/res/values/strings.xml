@@ -175,6 +175,7 @@
     <string name="ref_ui">UI reference</string>
     <string name="ref_arch">Architecture reference</string>
     <string name="ref_style">Style reference</string>
+    <string name="ref_web">Web tooling reference</string>
     <string name="update_title">New version available</string>
     <string name="update_later">Later</string>
     <string name="update_download">Download</string>
@@ -267,10 +268,6 @@
     <string name="usage_messages">Messages</string>
     <string name="unit_seconds">%.1f s</string>
     <string name="usage_tps_value">%.0f tok/s</string>
-    <string name="reasoning_none">None</string>
-    <string name="reasoning_low">Low</string>
-    <string name="reasoning_high">High</string>
-    <string name="reasoning_max">Max</string>
     <string name="term_app_title">DroidAgent Terminal</string>
     <string name="term_run_failed">Command failed: %1$s</string>
     <string name="drawer_new_session">New session</string>

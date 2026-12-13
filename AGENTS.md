@@ -16,13 +16,13 @@ DroidAgent 只做一件事：把 AI Agent 以原生 Android 应用的方式做�
 4. 它是否能用更少的设置项、更少的入口表达？能合并就合并。
 5. 它是否只是“看起来更完整”，而不是“用起来更可靠”？是则拒绝。
 
-保持：原生 Kotlin + Compose、单机优先、本地优先、无 WebView、无遥测。
+保持：原生 Kotlin + Compose、单机优先、本地优先、无遥测；UI 不使用 WebView，WebView 仅作为网页工具的兜底实现。
 
 ## 1. 项目事实
 
-- **形态**：原生 Android 应用，Kotlin + Jetpack Compose，不使用 Node、WebView、React Native。
+- **形态**：原生 Android 应用，Kotlin + Jetpack Compose，不使用 Node、React Native；WebView 仅用于网页搜索/抓取兜底，不用于应用 UI。
 - **包名**：`com.muzhou.droidagent`；Debug 变体为 `com.muzhou.droidagent.debug`。
-- **版本**：`1.4.2`（versionCode 9）。
+- **版本**：`1.4.3`（versionCode 10）。
 - **SDK**：`minSdk 26`、`targetSdk 35`、`compileSdk 35`。
 - **工具链**：JDK 17、Gradle 8.9、AGP 8.7.3、Kotlin 2.0.21。
 - **模块**：
@@ -65,11 +65,12 @@ agent/src/main/java/com/muzhou/droidagent/agent/
   workspace/            VFS 接口、本地文件系统
   shell/                ShellExecutor 接口、进程树工具、后台任务
   mcp/                  Streamable HTTP 客户端与管理器
-  web/                  DuckDuckGo/Tavily 搜索、网页抓取、HTML 正文提取
+  web/                  Tavily/Bing/DuckDuckGo 搜索、网页抓取、HTML 正文提取、WebBrowser 接口
 
 app/src/main/java/com/muzhou/droidagent/
   data/                 AppContainer、SettingsRepository、SessionStore、AgentRunner
   data/workspace/       SAF 文件系统与工作区工厂（Android 适配）
+  data/web/             WebViewBrowser：网页搜索/抓取兜底（Android 适配）
   data/shell/           内置 Shell / Termux 实现（Android 适配）
   ui/chat/              聊天列表、Composer、审批面板、工具卡片、ViewModel
   ui/onboarding/        首次启动引导（提供商、模型、Termux、权限、完成页）
@@ -229,7 +230,7 @@ keyPassword=******
 ### 发布检查
 1. 更新 `README.md`（英文主文档）与 `README_zh.md`（中文）的功能、限制与测试覆盖。
 2. 更新 `SECURITY.md`（安全相关改动）。
-3. 更新 `docs/RELEASE_NOTES_v1.4.2.md`（用户可见改动、产物、签名指纹）。
+3. 更新 `docs/RELEASE_NOTES_v1.4.3.md`（用户可见改动、产物、签名指纹）。
 4. 更新 `THIRD_PARTY_NOTICES.md`（新增依赖/参考项目）。
 5. 更新截图（UI 改动）。
 6. 确认 `git status` 不包含密钥、APK、日志、数据库。
@@ -254,7 +255,7 @@ keyPassword=******
 - `README.md`：英文主文档（功能、构建、测试、限制、用法）
 - `README_zh.md`：中文版 README，与英文版保持同步
 - `SECURITY.md`：安全设计、已知风险、报告渠道
-- `docs/RELEASE_NOTES_v1.4.2.md`：版本说明与产物
+- `docs/RELEASE_NOTES_v1.4.3.md`：版本说明与产物
 - `THIRD_PARTY_NOTICES.md`：依赖与参考项目
 - `AGENTS.md`：开发流程、约束、命令
 - `docs/screenshots/`：UI 变化

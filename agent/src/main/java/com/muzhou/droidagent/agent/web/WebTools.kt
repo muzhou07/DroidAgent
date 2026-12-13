@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit
 
 class WebTools(
     private val http: OkHttpClient = defaultClient(),
+    private val browser: WebBrowser? = null,
 ) {
     private val cookieJar = object : CookieJar {
         private val cookies = HashMap<String, MutableList<Cookie>>()
@@ -62,6 +63,10 @@ class WebTools(
             .cookieJar(cookieJar)
             .followRedirects(true)
             .followSslRedirects(true)
+            // 搜索失败要尽快回退到 WebView，不能等通用抓取的长超时。
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
             .build()
     }
 
@@ -77,6 +82,7 @@ class WebTools(
             if (tavilyKey.isNotBlank()) {
                 try {
                     searchTavily(engineQuery, maxResults, tavilyKey)?.let { return@withContext it }
+                    errors.add("Tavily: no relevant results")
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (e: Exception) {
@@ -89,22 +95,71 @@ class WebTools(
             )
             for ((name, engine) in engines) {
                 try {
-                    engine()?.let { return@withContext it }
+                    val result = engine()
+                    if (result != null) return@withContext result
+                    errors.add("$name: no relevant results")
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (e: Exception) {
                     errors.add("$name: ${e.message.orEmpty().take(160)}")
                 }
             }
+            val browserBackend = browser
+            if (browserBackend != null) {
+                try {
+                    val hits = browserBackend.search(engineQuery, maxResults)
+                    val formatted = hits?.takeIf { it.isNotEmpty() }?.let { values ->
+                        formatHits(
+                            values.map { SearchHit(it.title, it.url, it.snippet) },
+                            maxResults,
+                            terms,
+                            engineQuery,
+                        )
+                    }
+                    if (formatted != null) return@withContext formatted
+                    errors.add("Browser: no relevant results")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    errors.add("Browser: ${e.message.orEmpty().take(160)}")
+                }
+            }
             if (errors.isNotEmpty()) {
                 throw ToolException(
-                    "Search failed: ${errors.joinToString("; ")}. You can use web_fetch to open a known URL directly.",
+                    "${errors.joinToString("; ")}. " +
+                        "Configure Tavily in Settings for reliable search, or use web_fetch with an authoritative URL.",
                 )
             }
-            "No relevant results found."
+            "No relevant results found. Try a shorter keyword query, configure Tavily in Settings, " +
+                "or use web_fetch with an authoritative URL."
         }
 
-    suspend fun fetch(url: String, maxChars: Int): String = withContext(Dispatchers.IO) {
+    suspend fun fetch(url: String, maxChars: Int): String {
+        // WebView 兜底同样必须走 http(s) 校验，避免 file://、javascript:// 等 scheme。
+        val safeUrl = validateUrl(url).toString()
+        var httpError: Exception? = null
+        val httpText = try {
+            fetchHttp(safeUrl, maxChars)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            httpError = e
+            null
+        }
+        if (httpText != null && !looksLikeChallenge(httpText)) return httpText
+        val page = try {
+            browser?.fetch(safeUrl, maxChars)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (page != null && !looksLikeChallenge(page.text)) return renderBrowserPage(page, maxChars)
+        if (httpText != null) return httpText
+        throw httpError ?: ToolException("Unable to fetch page: $safeUrl")
+    }
+
+    private suspend fun fetchHttp(url: String, maxChars: Int): String = withContext(Dispatchers.IO) {
         var current = validateUrl(url)
         var redirects = 0
         var attempt = 0
@@ -319,7 +374,7 @@ class WebTools(
                 } else {
                     parseDuckLite(doc)
                 }
-                formatHits(hits, maxResults, terms)?.let { return it }
+                formatHits(hits, maxResults, terms, query)?.let { return it }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
@@ -346,7 +401,7 @@ class WebTools(
             }
             .build()
         val hits = parseBing(getDocument(url, DESKTOP_USER_AGENT))
-        return formatHits(hits, maxResults, terms)
+        return formatHits(hits, maxResults, terms, query)
     }
 
     private suspend fun getDocument(
@@ -362,13 +417,32 @@ class WebTools(
         if (form == null) builder.get() else builder.post(form)
         return withCall(searchClient.newCall(builder.build())) { resp ->
             if (!resp.isSuccessful) throw ToolException("HTTP ${resp.code}")
+            if (resp.code == 202) {
+                throw ToolException(
+                    "Search engine blocked automated requests (HTTP 202). " +
+                        "Configure Tavily in Settings for reliable search, or use web_fetch with an authoritative URL.",
+                )
+            }
             val body = resp.body ?: throw ToolException("Empty response")
             val contentType = resp.header("Content-Type").orEmpty()
             val charset = charsetName(
                 Regex("charset=([^;]+)", RegexOption.IGNORE_CASE)
                     .find(contentType)?.groupValues?.getOrNull(1)?.trim()?.trim('"'),
             )
-            Jsoup.parse(ByteArrayInputStream(resp.peekBody(MAX_SEARCH_BYTES).bytes()), charset, url.toString())
+            val doc = Jsoup.parse(
+                ByteArrayInputStream(resp.peekBody(MAX_SEARCH_BYTES).bytes()),
+                charset,
+                url.toString(),
+            )
+            if (url.host.contains("duckduckgo", ignoreCase = true) &&
+                doc.text().contains("Unfortunately, bots use DuckDuckGo", ignoreCase = true)
+            ) {
+                throw ToolException(
+                    "DuckDuckGo requires human verification for automated search. " +
+                        "Configure Tavily in Settings or use web_fetch with an authoritative URL.",
+                )
+            }
+            doc
         }
     }
 
@@ -419,11 +493,17 @@ class WebTools(
             )
         }
 
-    private fun formatHits(hits: List<SearchHit>, maxResults: Int, terms: List<String>): String? {
+    internal fun formatHits(
+        hits: List<SearchHit>,
+        maxResults: Int,
+        terms: List<String>,
+        query: String? = null,
+    ): String? {
         val ranked = rankHits(hits, terms)
-        if (ranked.isEmpty()) return null
+        val relevant = filterRelevant(ranked, terms, query)
+        if (relevant.isEmpty()) return null
         return buildString {
-            ranked.take(maxResults).forEachIndexed { index, hit ->
+            relevant.take(maxResults).forEachIndexed { index, hit ->
                 append(index + 1).append(". ").append(clipInline(hit.title, MAX_TITLE_CHARS)).append('\n')
                 append(hit.url).append('\n')
                 if (hit.snippet.isNotBlank()) {
@@ -453,6 +533,99 @@ class WebTools(
             .map { it.hit }
     }
 
+    /**
+     * 防止搜索引擎返回反爬/劫持页面时把完全无关的结果交给模型。
+     * 至少要有主题词命中；只有 latest/version/年份 这类泛词命中不算相关。
+     */
+    private fun looksLikeChallenge(text: String): Boolean {
+        if (text.isBlank()) return true
+        val lower = text.lowercase()
+        return listOf(
+            "unfortunately, bots use duckduckgo",
+            "please complete the following challenge",
+            "verify you are human",
+            "安全验证码",
+            "访问验证",
+            "人机验证",
+        ).any { lower.contains(it) }
+    }
+
+    private fun renderBrowserPage(page: BrowserPage, maxChars: Int): String = buildString {
+        append("Title: ").append(page.title.ifBlank { "(untitled)" }).append('\n')
+        append("URL: ").append(page.url).append("\n\n")
+        append(clip(page.text, maxChars))
+        if (page.links.isNotEmpty()) {
+            append("\n\nLinks:\n")
+            page.links.take(20).forEachIndexed { index, link ->
+                append(index + 1).append(". ").append(clipInline(link.text, MAX_TITLE_CHARS))
+                append("\n").append(link.url).append('\n')
+            }
+        }
+    }
+
+    internal fun filterRelevant(
+        hits: List<SearchHit>,
+        terms: List<String>,
+        query: String? = null,
+    ): List<SearchHit> {
+        if (terms.isEmpty()) return hits
+        val constraints = parseConstraints(query.orEmpty())
+        val meaningful = terms.filterNot(::isLowValueTerm)
+        val latin = meaningful.filter { term -> term.any { it in 'a'..'z' || it in '0'..'9' } }
+        val required = when {
+            latin.isNotEmpty() -> latin
+            meaningful.isNotEmpty() -> meaningful
+            else -> terms
+        }
+        // 2 个主题词必须同时命中，避免 “git rebase” 只匹配到 “git” 就返回泛结果；
+        // 3 个以上主题词至少命中 2 个，容忍长查询的少量同义词差异。
+        val need = minOf(2, required.size)
+        return hits.filter { hit ->
+            val text = (hit.title + " " + hit.snippet + " " + hit.url).lowercase()
+            val url = hit.url.toHttpUrlOrNull()
+            val host = url?.host?.lowercase()?.removePrefix("www.").orEmpty()
+            val path = url?.encodedPath.orEmpty().lowercase()
+            val site = constraints.site
+            val fileType = constraints.fileType
+            val siteOk = site == null || host == site || host.endsWith("." + site)
+            val typeOk = fileType == null ||
+                path.substringAfterLast('.', "").equals(fileType, ignoreCase = true)
+            val phraseOk = constraints.phrases.all { text.contains(it) }
+            val excludedOk = constraints.excluded.none { text.contains(it) }
+            siteOk && typeOk && phraseOk && excludedOk &&
+                required.count { text.contains(it) } >= need
+        }
+    }
+
+    private data class QueryConstraints(
+        val site: String? = null,
+        val fileType: String? = null,
+        val phrases: List<String> = emptyList(),
+        val excluded: List<String> = emptyList(),
+    )
+
+    private fun parseConstraints(query: String): QueryConstraints {
+        if (query.isBlank()) return QueryConstraints()
+        val site = Regex("""(?:^|\s)site:([^\s]+)""", RegexOption.IGNORE_CASE)
+            .find(query)?.groupValues?.getOrNull(1)
+            ?.trim()?.trimEnd('/', '\\')?.removePrefix("http://")?.removePrefix("https://")
+            ?.substringBefore('/')?.lowercase()?.removePrefix("www.")
+        val fileType = Regex("""(?:^|\s)filetype:([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE)
+            .find(query)?.groupValues?.getOrNull(1)?.lowercase()
+        val phrases = Regex("\"([^\"]+)\"").findAll(query)
+            .map { it.groupValues[1].trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .toList()
+        val excluded = Regex("""(?:^|\s)-([^\s]+)""").findAll(query)
+            .map { it.groupValues[1].trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .toList()
+        return QueryConstraints(site, fileType, phrases, excluded)
+    }
+
+    private fun isLowValueTerm(term: String): Boolean =
+        term in LOW_VALUE_TERMS || term.all { it.isDigit() }
+
     private fun scoreHit(hit: SearchHit, terms: List<String>): Int {
         if (terms.isEmpty()) return 0
         val title = hit.title.lowercase()
@@ -465,9 +638,10 @@ class WebTools(
             val inSnippet = snippet.contains(term)
             val inUrl = url.contains(term)
             if (inTitle || inSnippet || inUrl) matched++
+            val lowValue = isLowValueTerm(term)
             score += when {
-                inTitle -> 3
-                inSnippet -> 2
+                inTitle -> if (lowValue) 1 else 3
+                inSnippet -> if (lowValue) 1 else 2
                 inUrl -> 1
                 else -> 0
             }
@@ -597,6 +771,12 @@ class WebTools(
         private const val MAX_SNIPPET_CHARS = 300
         private const val MAX_ANSWER_CHARS = 600
         private val CJK_RANGE = 0x4E00..0x9FFF
+        private val LOW_VALUE_TERMS = setOf(
+            "latest", "newest", "version", "versions", "release", "releases", "update", "updates",
+            "change", "changes", "guide", "guides", "doc", "docs", "documentation", "tutorial",
+            "最新", "版本", "更新", "发布", "变更", "教程", "文档",
+            "配置", "设置", "错误", "问题", "方法", "使用", "支持", "介绍", "原因", "解决",
+        )
         private val STOP_WORDS = setOf(
             "the", "and", "for", "with", "from", "that", "this", "these", "those", "into",
             "about", "after", "before", "what", "when", "where", "which", "while", "who",

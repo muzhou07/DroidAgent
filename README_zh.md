@@ -13,7 +13,7 @@ DroidAgent 是一个运行在 Android 上的开源 AI Agent。应用使用 Kotli
 - **作者**：[muzhou07](https://github.com/muzhou07)
 - **仓库**：[muzhou07/DroidAgent](https://github.com/muzhou07/DroidAgent)
 - **包名**：`com.muzhou.droidagent`
-- **版本**：`1.4.2`
+- **版本**：`1.4.3`
 - **系统要求**：Android 8.0（API 26）及以上
 - **许可**：MIT
 
@@ -289,7 +289,7 @@ wsl -e bash -lc 'export JAVA_HOME=/path/to/jdk17; \
 
 - [AGENTS.md](AGENTS.md)：开发指南、代码结构、约束与发布流程。
 - [SECURITY.md](SECURITY.md)：安全策略、漏洞报告与已知风险。
-- [docs/RELEASE_NOTES_v1.4.2.md](docs/RELEASE_NOTES_v1.4.2.md)：v1.4.2 发布说明。
+- [docs/RELEASE_NOTES_v1.4.3.md](docs/RELEASE_NOTES_v1.4.3.md)：v1.4.3 发布说明。
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)：第三方许可。
 
 ## 上游与致谢
@@ -297,6 +297,7 @@ wsl -e bash -lc 'export JAVA_HOME=/path/to/jdk17; \
 - [deepseek-ai/chat-demo](https://github.com/deepseek-ai/chat-demo)（MIT）：界面与交互参考。
 - [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)（MIT）：Agent 分层、工具调用、MCP 与工作区设计参考。
 - [compose-miuix-ui/miuix](https://github.com/compose-miuix-ui/miuix)（Apache-2.0）：菜单、输入框与滑块风格参考。
+- [AAswordman/Operit](https://github.com/AAswordman/Operit)（LGPL-3.0）：网页搜索/访问工具设计参考；未复制源代码。
 - [OkHttp](https://square.github.io/okhttp/)（Apache-2.0）、[kotlinx.serialization](https://github.com/Kotlin/kotlinx.serialization)（Apache-2.0）、[Jsoup](https://jsoup.org/)（MIT）、AndroidX / Jetpack Compose（Apache-2.0）。
 
 DroidAgent 为独立实现，与 DeepSeek 官方无隶属关系。

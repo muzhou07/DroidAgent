@@ -11,7 +11,7 @@ enum class AgentMode(val label: String) {
 }
 
 enum class ReasoningEffort(val apiValue: String, val label: String) {
-    NONE("none", "None"),
+    NONE("none", "Off"),
     LOW("low", "Low"),
     HIGH("high", "High"),
     MAX("max", "Max"),

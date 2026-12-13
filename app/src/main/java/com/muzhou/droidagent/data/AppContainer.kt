@@ -3,6 +3,7 @@ package com.muzhou.droidagent.data
 import com.muzhou.droidagent.agent.llm.OpenAiClient
 import com.muzhou.droidagent.agent.mcp.McpManager
 import com.muzhou.droidagent.agent.web.WebTools
+import com.muzhou.droidagent.data.web.WebViewBrowser
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,7 +19,7 @@ class AppContainer(context: Context) {
     val db = SessionStore(appContext)
     val settings = SettingsRepository(appContext, appScope)
     val client = OpenAiClient()
-    val web = WebTools()
+    val web = WebTools(browser = WebViewBrowser(appContext))
     val mcp = McpManager()
     val jobs = com.muzhou.droidagent.agent.shell.ShellJobManager(
         appContext.cacheDir,

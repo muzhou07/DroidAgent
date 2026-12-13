@@ -13,7 +13,7 @@ DroidAgent is an open-source AI agent that runs natively on Android. It is built
 - **Author**: [muzhou07](https://github.com/muzhou07)
 - **Repository**: [muzhou07/DroidAgent](https://github.com/muzhou07/DroidAgent)
 - **Package**: `com.muzhou.droidagent`
-- **Version**: `1.4.2`
+- **Version**: `1.4.3`
 - **Requirements**: Android 8.0 (API 26) and above
 - **License**: MIT
 
@@ -289,7 +289,7 @@ It connects on save, and tools appear as `mcp_<tool>` (for example `mcp_filesyst
 
 - [AGENTS.md](AGENTS.md): development guide, code structure, constraints, release process.
 - [SECURITY.md](SECURITY.md): security policy, vulnerability reporting, known risks.
-- [docs/RELEASE_NOTES_v1.4.2.md](docs/RELEASE_NOTES_v1.4.2.md): v1.4.2 release notes.
+- [docs/RELEASE_NOTES_v1.4.3.md](docs/RELEASE_NOTES_v1.4.3.md): v1.4.3 release notes.
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): third-party licenses.
 
 ## Upstream and credits
@@ -297,6 +297,7 @@ It connects on save, and tools appear as `mcp_<tool>` (for example `mcp_filesyst
 - [deepseek-ai/chat-demo](https://github.com/deepseek-ai/chat-demo) (MIT): UI and interaction reference.
 - [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) (MIT): agent layering, tool calling, MCP, and workspace design reference.
 - [compose-miuix-ui/miuix](https://github.com/compose-miuix-ui/miuix) (Apache-2.0): menu, input, and slider styling reference.
+- [AAswordman/Operit](https://github.com/AAswordman/Operit) (LGPL-3.0): web search/visit tool design reference; no source code copied.
 - [OkHttp](https://square.github.io/okhttp/) (Apache-2.0), [kotlinx.serialization](https://github.com/Kotlin/kotlinx.serialization) (Apache-2.0), [Jsoup](https://jsoup.org/) (MIT), AndroidX / Jetpack Compose (Apache-2.0).
 
 DroidAgent is an independent implementation and is not affiliated with DeepSeek.

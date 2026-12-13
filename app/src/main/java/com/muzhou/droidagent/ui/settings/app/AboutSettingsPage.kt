@@ -70,6 +70,9 @@ internal fun AboutSettingsPage(
             SettingsNavRow(Icons.Outlined.Link, "Miuix", stringResource(R.string.ref_style)) {
                 onOpenUrl("https://github.com/compose-miuix-ui/miuix")
             }
+            SettingsNavRow(Icons.Outlined.Link, "Operit", stringResource(R.string.ref_web)) {
+                onOpenUrl("https://github.com/AAswordman/Operit")
+            }
         }
     }
 }
