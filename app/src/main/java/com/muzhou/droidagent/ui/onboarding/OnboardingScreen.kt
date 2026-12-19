@@ -77,7 +77,9 @@ import androidx.core.content.ContextCompat
 import com.muzhou.droidagent.R
 import com.muzhou.droidagent.agent.PermissionMode
 import com.muzhou.droidagent.agent.llm.ModelCatalog
+import com.muzhou.droidagent.agent.llm.LlmApi
 import com.muzhou.droidagent.agent.llm.normalizeBaseUrl
+import com.muzhou.droidagent.ui.settings.model.ProviderApiSelector
 import com.muzhou.droidagent.data.AppSettings
 import com.muzhou.droidagent.data.ModelProvider
 import com.muzhou.droidagent.ui.components.MiuixTextField
@@ -116,6 +118,7 @@ fun OnboardingScreen(
     var step by rememberSaveable { mutableIntStateOf(0) }
     var providerName by rememberSaveable { mutableStateOf("") }
     var baseUrl by rememberSaveable { mutableStateOf("") }
+    var api by rememberSaveable { mutableStateOf(LlmApi.OPENAI_CHAT) }
     var apiKey by rememberSaveable { mutableStateOf("") }
     var showKey by rememberSaveable { mutableStateOf(false) }
     var models by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -182,13 +185,17 @@ fun OnboardingScreen(
         if (fetching || baseUrl.isBlank()) return
         fetching = true
         fetchMessage = null
+        val url = baseUrl
+        val key = apiKey
+        val protocol = api
         scope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) {
-                    ModelCatalog.fetchModels(baseUrl, apiKey, settings.extraHeaders)
+                    ModelCatalog.fetchModels(url, key, settings.extraHeaders, protocol)
                 }
             }
             fetching = false
+            if (url != baseUrl || key != apiKey || protocol != api) return@launch
             result.onSuccess { fetched ->
                 if (fetched.isNotEmpty()) {
                     models = (models + fetched).distinct().sorted()
@@ -236,6 +243,7 @@ fun OnboardingScreen(
             apiKey = apiKey.trim(),
             models = finalModels,
             enabled = true,
+            api = api,
         )
         onSave(
             settings.copy(
@@ -285,6 +293,7 @@ fun OnboardingScreen(
                     1 -> ProviderStep(
                         providerName = providerName,
                         baseUrl = baseUrl,
+                        api = api,
                         apiKey = apiKey,
                         showKey = showKey,
                         models = models,
@@ -296,6 +305,11 @@ fun OnboardingScreen(
                         fetchFailed = fetchFailed,
                         onProviderName = { providerName = it },
                         onBaseUrl = { baseUrl = it },
+                        onApi = {
+                            api = it
+                            fetchMessage = null
+                            fetchFailed = false
+                        },
                         onApiKey = { apiKey = it },
                         onToggleKey = { showKey = !showKey },
                         onFetch = ::fetchModels,
@@ -521,6 +535,7 @@ private fun WelcomeDivider() {
 private fun ProviderStep(
     providerName: String,
     baseUrl: String,
+    api: LlmApi,
     apiKey: String,
     showKey: Boolean,
     models: List<String>,
@@ -532,6 +547,7 @@ private fun ProviderStep(
     fetchFailed: Boolean,
     onProviderName: (String) -> Unit,
     onBaseUrl: (String) -> Unit,
+    onApi: (LlmApi) -> Unit,
     onApiKey: (String) -> Unit,
     onToggleKey: () -> Unit,
     onFetch: () -> Unit,
@@ -578,11 +594,12 @@ private fun ProviderStep(
             label = stringResource(R.string.provider_name),
             placeholder = stringResource(R.string.provider_name_hint),
         )
+        ProviderApiSelector(api, onApi)
         MiuixTextField(
             value = baseUrl,
             onValueChange = onBaseUrl,
             label = stringResource(R.string.base_url),
-            placeholder = "https://api.deepseek.com/v1",
+            placeholder = api.defaultBaseUrl,
         )
         MiuixTextField(
             value = apiKey,

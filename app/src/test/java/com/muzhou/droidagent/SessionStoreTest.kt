@@ -2,10 +2,15 @@ package com.muzhou.droidagent
 
 import android.app.Application
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import com.muzhou.droidagent.agent.AgentMode
+import com.muzhou.droidagent.agent.AgentEvent
+import com.muzhou.droidagent.agent.CommittedMessage
 import com.muzhou.droidagent.agent.ReasoningEffort
 import com.muzhou.droidagent.agent.SubagentRunInfo
 import com.muzhou.droidagent.agent.llm.ChatMessage
+import com.muzhou.droidagent.agent.llm.FunctionCall
+import com.muzhou.droidagent.agent.llm.ToolCall
 import com.muzhou.droidagent.agent.mcp.McpServerConfig
 import com.muzhou.droidagent.data.AndroidSecretCipher
 import com.muzhou.droidagent.data.SecretCipher
@@ -14,9 +19,12 @@ import com.muzhou.droidagent.data.SecretCryptoException
 import com.muzhou.droidagent.data.SessionStore
 import com.muzhou.droidagent.data.SubagentProfile
 import com.muzhou.droidagent.data.workspace.WorkspaceFactory
+import com.muzhou.droidagent.ui.chat.RegenerationAttempt
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -62,6 +70,24 @@ class SessionStoreTest {
         SecretCrypto.cipher = AndroidSecretCipher
     }
 
+    private fun SQLiteDatabase.restoreSessionsSchemaBeforeVersion9() {
+        execSQL(
+            """
+            CREATE TABLE legacy_sessions (
+                id TEXT PRIMARY KEY NOT NULL,
+                title TEXT NOT NULL,
+                workspace_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        execSQL("INSERT INTO legacy_sessions SELECT id, title, workspace_id, created_at, updated_at FROM sessions")
+        execSQL("DROP TABLE sessions")
+        execSQL("ALTER TABLE legacy_sessions RENAME TO sessions")
+        execSQL("CREATE INDEX idx_sessions_updated ON sessions(updated_at DESC)")
+    }
+
     @Test
     fun defaultWorkspaceAndSessionLifecycle() {
         val workspace = store.ensureDefaultWorkspace()
@@ -102,6 +128,68 @@ class SessionStoreTest {
         store.appendMessage(session.id, ChatMessage.tool("call_1", "task", "done").copy(subagentRun = runInfo))
 
         assertEquals(runInfo, store.listMessages(session.id).single().message.subagentRun)
+    }
+
+    @Test
+    fun failedRegenerationKeepsOriginalAnswerAndSavesNewToolRecords() = runBlocking {
+        val session = store.createSession("Retry", store.ensureDefaultWorkspace().id)
+        store.appendMessage(session.id, ChatMessage.user("Question"))
+        store.appendMessage(session.id, ChatMessage.assistant("Original answer"))
+        val attempt = RegenerationAttempt { store.appendMessage(session.id, it.message) }
+        val call = ToolCall(id = "call_new", function = FunctionCall(name = "read_file", arguments = "{}"))
+        attempt.onMessage(CommittedMessage("retry_tool", ChatMessage.assistant("", toolCalls = listOf(call))))
+        attempt.onMessage(CommittedMessage("retry_result", ChatMessage.tool(call.id, "read_file", "Tool output")))
+        attempt.onMessage(CommittedMessage("retry_partial", ChatMessage.assistant("Partial retry")))
+        attempt.onEvent(AgentEvent.Error("Connection closed"))
+        attempt.onEvent(AgentEvent.Finished)
+
+        assertNull(attempt.completedReply())
+        assertTrue(attempt.hasToolMessages)
+        val messages = store.listMessages(session.id).map { it.message }
+        assertEquals(listOf("Question", "Original answer", "", "Tool output"), messages.map { it.plainText() })
+        assertEquals("call_new", messages[2].toolCalls?.single()?.id)
+    }
+
+    @Test
+    fun successfulRegenerationReplacesOnlyTheOriginalTail() = runBlocking {
+        val session = store.createSession("Retry", store.ensureDefaultWorkspace().id)
+        val user = store.appendMessage(session.id, ChatMessage.user("Question"))
+        val old = store.appendMessage(session.id, ChatMessage.assistant("Original answer"))
+        val attempt = RegenerationAttempt { store.appendMessage(session.id, it.message) }
+        val call = ToolCall(id = "call_new", function = FunctionCall(name = "read_file", arguments = "{}"))
+        attempt.onMessage(CommittedMessage("retry_tool", ChatMessage.assistant("", toolCalls = listOf(call))))
+        attempt.onMessage(CommittedMessage("retry_result", ChatMessage.tool(call.id, "read_file", "Tool output")))
+        attempt.onMessage(CommittedMessage("retry_answer", ChatMessage.assistant("Replacement")))
+        assertEquals("Original answer", store.listMessages(session.id)[1].message.plainText())
+        attempt.onEvent(AgentEvent.Finished)
+
+        store.replaceRegeneratedReply(session.id, user.seq, old.seq, checkNotNull(attempt.completedReply()))
+
+        val messages = store.listMessages(session.id)
+        assertEquals(listOf("Question", "", "Tool output", "Replacement"), messages.map { it.message.plainText() })
+        assertEquals("db_retry_answer", messages.last().id)
+    }
+
+    @Test
+    fun failedReplacementTransactionRestoresPriorAnswer() {
+        val session = store.createSession("Retry", store.ensureDefaultWorkspace().id)
+        val user = store.appendMessage(session.id, ChatMessage.user("Question"), id = "db_duplicate")
+        val old = store.appendMessage(session.id, ChatMessage.assistant("Original answer"))
+        val result = runCatching {
+            store.replaceRegeneratedReply(
+                session.id, user.seq, old.seq, CommittedMessage("duplicate", ChatMessage.assistant("New answer")),
+            )
+        }
+        assertTrue(result.isFailure)
+        assertEquals(listOf("Question", "Original answer"), store.listMessages(session.id).map { it.message.plainText() })
+    }
+
+    @Test
+    fun stoppedRegenerationDoesNotPublishPartialReply() = runBlocking {
+        val attempt = RegenerationAttempt { error("Text-only retries do not persist tool records") }
+        attempt.onMessage(CommittedMessage("partial", ChatMessage.assistant("Still streaming")))
+        attempt.onEvent(AgentEvent.Cancelled)
+        assertNull(attempt.completedReply())
     }
 
     @Test
@@ -224,6 +312,7 @@ class SessionStoreTest {
                     reasoning_effort TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)""",
             )
             execSQL("INSERT INTO subagent_profiles VALUES ('old','Review','Checks code','Be concise','p','m','low',1,1)")
+            restoreSessionsSchemaBeforeVersion9()
             version = 6
         }
         store.close()
@@ -255,6 +344,7 @@ class SessionStoreTest {
                     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)""",
             )
             execSQL("INSERT INTO subagent_profiles VALUES ('old','Review','Checks code','Be concise','provider','model',1,1)")
+            restoreSessionsSchemaBeforeVersion9()
             version = 5
         }
         store.close()
@@ -280,6 +370,7 @@ class SessionStoreTest {
                     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)""",
             )
             execSQL("INSERT INTO subagent_profiles VALUES ('old','Review','Checks code','','','','low',0,1,1)")
+            restoreSessionsSchemaBeforeVersion9()
             version = 7
         }
         store.close()
@@ -304,20 +395,46 @@ class SessionStoreTest {
             headers = mapOf("Authorization" to "test-value"),
         )
         store.saveMcpServer(server)
-        // v4 has the same schema except for the profiles table and its index.
         store.writableDatabase.apply {
             execSQL("DROP TABLE subagent_profiles")
+            restoreSessionsSchemaBeforeVersion9()
             version = 4
         }
         store.close()
         store = SessionStore(context)
         assertTrue(store.listSubagentProfiles().isEmpty())
-        assertEquals(8, store.readableDatabase.version)
+        assertEquals(9, store.readableDatabase.version)
         assertEquals(workspace.id, store.ensureDefaultWorkspace().id)
         assertEquals(session.id, store.listSessions().single().id)
         assertEquals(1, store.listMessages(session.id).size)
         assertEquals(1, store.searchSessions("migration-marker").size)
         assertEquals(server.headers, store.listMcpServers().single().headers)
+    }
+
+    @Test
+    fun upgradesVersion8AndPersistsUnreadCompletionsWithoutReorderingSessions() {
+        val first = store.createSession("First", "default")
+        val second = store.createSession("Second", "default")
+        store.writableDatabase.apply {
+            restoreSessionsSchemaBeforeVersion9()
+            version = 8
+        }
+        store.close()
+        store = SessionStore(context)
+
+        assertTrue(store.listUnreadCompletedSessionIds().isEmpty())
+        val sessions = store.listSessions()
+        store.setUnreadCompletion(first.id, true)
+        store.setUnreadCompletion(second.id, true)
+        store.close()
+        store = SessionStore(context)
+
+        assertEquals(setOf(first.id, second.id), store.listUnreadCompletedSessionIds())
+        store.setUnreadCompletion(first.id, false)
+        assertEquals(sessions, store.listSessions())
+        assertEquals(setOf(second.id), store.listUnreadCompletedSessionIds())
+        store.deleteSession(second.id)
+        assertTrue(store.listUnreadCompletedSessionIds().isEmpty())
     }
 
     @Test

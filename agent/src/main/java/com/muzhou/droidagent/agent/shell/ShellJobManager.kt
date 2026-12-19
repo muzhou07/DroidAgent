@@ -2,10 +2,12 @@ package com.muzhou.droidagent.agent.shell
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.RandomAccessFile
@@ -49,18 +51,16 @@ data class ShellJobEvent(
 class ShellJobManager(
     cacheDir: File,
     private val scope: CoroutineScope,
-    private val killProcess: (Long) -> Unit,
 ) {
     private class JobEntry(
         val id: String,
         val ownerId: String,
+        val runId: String?,
         val command: String,
         val backend: String,
         val startedAt: Long,
-        val shell: ShellExecutor,
         val logFile: File,
         val rcFile: File,
-        val pidFile: File,
     ) {
         var running: Boolean = true
         var killed: Boolean = false
@@ -68,7 +68,7 @@ class ShellJobManager(
         var finishedAt: Long? = null
         var readOffset: Long = 0L
         var error: String? = null
-        var coroutine: kotlinx.coroutines.Job? = null
+        lateinit var coroutine: Job
     }
 
     private val dir = File(cacheDir, "shell-jobs").apply { mkdirs() }
@@ -78,39 +78,31 @@ class ShellJobManager(
     private val _events = MutableSharedFlow<ShellJobEvent>(extraBufferCapacity = 32)
     val events: SharedFlow<ShellJobEvent> = _events
 
-    fun start(ownerId: String, command: String, shell: ShellExecutor): ShellJobInfo {
+    fun start(ownerId: String, command: String, shell: ShellExecutor, runId: String? = null): ShellJobInfo {
         val id = "job_" + UUID.randomUUID().toString().take(8)
-        // Termux 进程无法写应用私有 cacheDir；后台任务文件必须放到双方都能访问的共享目录。
+        // Termux 进程无法写应用私有 cacheDir，后台任务文件放到双方可访问的共享目录。
         val jobDir = (shell.jobRoot ?: dir).apply { mkdirs() }
         val job = JobEntry(
             id = id,
             ownerId = ownerId,
+            runId = runId,
             command = command,
             backend = shell.backendName,
             startedAt = System.currentTimeMillis(),
-            shell = shell,
             logFile = File(jobDir, "$id.log"),
             rcFile = File(jobDir, "$id.rc"),
-            pidFile = File(jobDir, "$id.pid"),
         )
         runCatching { job.logFile.delete() }
         runCatching { job.rcFile.delete() }
-        runCatching { job.pidFile.delete() }
-        val pidPath = quote(job.pidFile.absolutePath)
         val logPath = quote(job.logFile.absolutePath)
         val rcPath = quote(job.rcFile.absolutePath)
         val script = buildString {
-            append("echo \$\$ > ").append(pidPath).append('\n')
             // 子 shell 隔离 exit：命令里的 exit 不会跳过后续 rc 写入。
             append("( ").append(command).append('\n')
             append(") > ").append(logPath).append(" 2>&1\n")
             append("echo \$? > ").append(rcPath)
         }
-        synchronized(lock) {
-            jobs[id] = job
-            trimLocked(ownerId)
-        }
-        job.coroutine = scope.launch {
+        job.coroutine = scope.launch(start = CoroutineStart.LAZY) {
             val result = try {
                 Result.success(shell.run(script, timeoutMs = 0))
             } catch (cancelled: CancellationException) {
@@ -139,6 +131,11 @@ class ShellJobManager(
                 ),
             )
         }
+        synchronized(lock) {
+            jobs[id] = job
+            trimLocked(ownerId)
+        }
+        job.coroutine.start()
         return info(job)
     }
 
@@ -159,7 +156,7 @@ class ShellJobManager(
             } ?: return null
             val text = readNew(job)
             val snapshot = synchronized(lock) { outputLocked(job, text) }
-            if (text.isNotEmpty() || !job.running || !wait || System.currentTimeMillis() >= deadline) {
+            if (text.isNotEmpty() || !snapshot.running || !wait || System.currentTimeMillis() >= deadline) {
                 return snapshot
             }
             delay(250)
@@ -170,45 +167,36 @@ class ShellJobManager(
         val job = synchronized(lock) {
             jobs[jobId]?.takeIf { it.ownerId == ownerId }
         } ?: return null
-        val pid = runCatching { job.pidFile.readText().trim().toLongOrNull() }.getOrNull()
-        // 先置状态再取消协程，避免协程先完成导致 killed 永远为 false。
-        synchronized(lock) {
-            if (job.running) {
-                job.killed = true
-                job.running = false
-                job.finishedAt = System.currentTimeMillis()
-                appendLog(job, "\n[background job kill requested]")
-            }
-        }
-        job.coroutine?.cancel()
-        if (pid != null && pid > 0) {
-            if (job.backend == "Termux Shell") {
-                // 跨 UID 无法直接 sendSignal，交给 Termux 自己执行 kill。
-                scope.launch {
-                    runCatching {
-                        job.shell.run(
-                            "pkill -9 -P $pid 2>/dev/null; " +
-                                "kill -9 $pid 2>/dev/null || kill $pid 2>/dev/null",
-                            15_000,
-                        )
-                    }
-                }
-            } else {
-                killProcessTree(pid, killProcess)
-            }
-        }
-        return if (job.backend == "Termux Shell") {
-            "Kill requested for ${job.id}. The Termux backend may still be running in the background."
-        } else {
-            "Killed ${job.id}."
-        }
+        if (!cancel(job)) return "Background job ${job.id} has already ended."
+        return if (job.backend == "Termux Shell") "Kill requested for ${job.id}." else "Killed ${job.id}."
     }
 
     fun killOwner(ownerId: String) {
-        val ids = synchronized(lock) {
-            jobs.values.filter { it.ownerId == ownerId && it.running }.map { it.id }
+        val owned = synchronized(lock) { jobs.values.filter { it.ownerId == ownerId } }
+        owned.forEach(::cancel)
+    }
+
+    fun killAll() {
+        val running = synchronized(lock) { jobs.values.filter { it.running } }
+        running.forEach(::cancel)
+    }
+
+    suspend fun stopRun(runId: String) {
+        val matching = synchronized(lock) { jobs.values.filter { it.runId == runId } }
+        matching.forEach(::cancel)
+        matching.map { it.coroutine }.joinAll()
+    }
+
+    private fun cancel(job: JobEntry): Boolean {
+        synchronized(lock) {
+            if (!job.running) return false
+            job.killed = true
+            job.running = false
+            job.finishedAt = System.currentTimeMillis()
+            appendLog(job, "\n[background job kill requested]")
         }
-        ids.forEach { kill(ownerId, it) }
+        job.coroutine.cancel()
+        return true
     }
 
     private fun info(job: JobEntry): ShellJobInfo = synchronized(lock) {
@@ -281,7 +269,6 @@ class ShellJobManager(
                 jobs.remove(old.id)
                 runCatching { old.logFile.delete() }
                 runCatching { old.rcFile.delete() }
-                runCatching { old.pidFile.delete() }
             }
     }
 

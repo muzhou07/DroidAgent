@@ -98,7 +98,7 @@ class McpManager(
                     name = base.take(64 - tail.length) + tail
                     suffix++
                 }
-                result.add(McpToolProxy(this, state.config, remote, name))
+                result.add(McpToolProxy(this, state, remote, name))
             }
         }
         return result
@@ -113,19 +113,23 @@ class McpManager(
         "- ${state.config.name}: $suffix"
     }
 
-    suspend fun callTool(
-        serverId: String,
+    internal suspend fun callTool(
+        toolState: McpServerState,
         toolName: String,
         arguments: JsonObject,
         strings: AgentStrings = AgentStrings.Chinese,
     ): ToolResult {
-        val state = _states.value.firstOrNull { it.config.id == serverId }
-            ?: return ToolResult(strings.mcpNotReady(), isError = true)
+        val serverId = toolState.config.id
         val client = mutex.withLock {
-            clients[serverId] ?: return@withLock null
-        } ?: return ToolResult("MCP server not connected: ${state.config.name}", isError = true)
+            clients[serverId]?.takeIf { toolState.connected && _states.value.any { it === toolState } }
+        } ?: return ToolResult(strings.mcpToolChanged(), isError = true)
         return try {
-            val result = client.callTool(toolName, arguments)
+            // Recheck after acquiring the client's RPC lock, since a refresh can occur while waiting.
+            val result = client.callTool(toolName, arguments) {
+                mutex.withLock {
+                    clients[serverId] === client && _states.value.any { it === toolState }
+                }
+            } ?: return ToolResult(strings.mcpToolChanged(), isError = true)
             val text = buildString {
                 result.content.forEach { part ->
                     when (part.type) {
@@ -151,7 +155,7 @@ class McpManager(
             ToolResult(
                 content = clipped.ifEmpty { "(MCP tool succeeded with no text output)" },
                 isError = result.isError == true,
-                summary = "MCP · ${state.config.name}",
+                summary = "MCP · ${toolState.config.name}",
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -169,23 +173,29 @@ class McpManager(
     }
 }
 
-class McpToolProxy(
+class McpToolProxy internal constructor(
     private val manager: McpManager,
-    private val server: McpServerConfig,
+    private val toolState: McpServerState,
     private val remote: McpToolInfo,
     override val name: String,
 ) : AgentTool {
+    private val identity = ApprovalIdentity(toolState.approvalVersion, remote.name)
+
+    private data class ApprovalIdentity(val catalog: Any, val remoteName: String)
+
     override val description: String
-        get() = "[MCP: ${server.name}] " + (remote.description ?: remote.name)
+        get() = "[MCP: ${toolState.config.name}] " + (remote.description ?: remote.name)
     override val parameters: JsonObject
         get() = remote.inputSchema ?: Schemas.objectSchema(emptyMap())
     override val mutating: Boolean
         get() = remote.annotations?.readOnlyHint != true
 
-    override fun summarize(arguments: JsonObject): String = "MCP ${server.name} · ${remote.name}"
+    override fun approvalIdentity(ctx: ToolContext): Any = identity
+
+    override fun summarize(arguments: JsonObject): String = "MCP ${toolState.config.name} · ${remote.name}"
 
     override suspend fun execute(arguments: JsonObject, ctx: ToolContext): ToolResult =
-        manager.callTool(server.id, remote.name, arguments, ctx.settings.strings)
+        manager.callTool(toolState, remote.name, arguments, ctx.settings.strings)
 
     companion object {
         /**

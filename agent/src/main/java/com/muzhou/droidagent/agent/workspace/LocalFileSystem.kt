@@ -3,6 +3,8 @@ package com.muzhou.droidagent.agent.workspace
 import java.io.File
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 fun normalizeRelative(path: String?): String {
@@ -107,13 +109,15 @@ class LocalFileSystem(
     }
 
     /** 递归删除时不跟随符号链接，避免通过工作区内的 symlink 删除外部文件。 */
-    private fun deleteNoFollow(file: File): Boolean {
+    private suspend fun deleteNoFollow(file: File): Boolean {
+        currentCoroutineContext().ensureActive()
         if (java.nio.file.Files.isSymbolicLink(file.toPath())) {
             return runCatching { java.nio.file.Files.deleteIfExists(file.toPath()) }.getOrDefault(false)
         }
         if (file.isDirectory) {
             file.listFiles().orEmpty().forEach { child -> deleteNoFollow(child) }
         }
+        currentCoroutineContext().ensureActive()
         return file.delete()
     }
 

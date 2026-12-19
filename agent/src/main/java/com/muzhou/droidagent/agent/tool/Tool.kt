@@ -18,6 +18,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import java.util.concurrent.ConcurrentHashMap
 
 class ToolException(message: String) : Exception(message)
 
@@ -39,12 +40,23 @@ data class ApprovalRequest(
     val title: String,
     val detail: String,
     val diff: String? = null,
+    val isSubagent: Boolean = false,
 )
 
 enum class ApprovalDecision { ALLOW_ONCE, ALLOW_SESSION, DENY }
 
 fun interface ApprovalHandler {
     suspend fun request(request: ApprovalRequest): ApprovalDecision
+}
+
+class ToolApprovals {
+    private val identities = ConcurrentHashMap<String, Any>()
+
+    internal fun allows(toolName: String, identity: Any): Boolean = identities[toolName] == identity
+
+    internal fun allow(toolName: String, identity: Any) {
+        identities[toolName] = identity
+    }
 }
 
 data class SubAgentRequest(
@@ -87,6 +99,9 @@ interface AgentTool {
     val description: String
     val parameters: JsonObject
     val mutating: Boolean get() = false
+
+    /** Must change if the same tool name can point to a different execution target. */
+    fun approvalIdentity(ctx: ToolContext): Any = Unit
 
     fun summarize(arguments: JsonObject): String = name
 

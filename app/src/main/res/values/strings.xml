@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DroidAgent</string>
+    <string name="keep_alive_channel">Background service</string>
+    <string name="keep_alive_running">Keeping the app available in the background</string>
+    <string name="keep_alive_awake">Running in the background · Wake lock held</string>
+    <string name="keep_alive_exit">Exit</string>
+    <string name="keep_alive_keep_awake">Acquire wake lock</string>
+    <string name="keep_alive_allow_sleep">Release wake lock</string>
     <color name="ic_launcher_background">#FF4D6BFE</color>
 
     <!-- Common -->
@@ -15,6 +21,7 @@
     <!-- Settings navigation -->
     <string name="settings_title">Settings</string>
     <string name="settings_save_failed">Could not save settings. Check Keystore availability and try again.</string>
+    <string name="chat_quick_setting_save_failed">Could not save the chat setting. Try again.</string>
     <string name="settings_secrets_unavailable">Some saved secrets could not be decrypted. Existing values are kept; re-enter them only if needed.</string>
     <string name="nav_model">Model &amp; API</string>
     <string name="nav_agent">Agent settings</string>
@@ -37,6 +44,7 @@
     <string name="provider_add">Add provider</string>
     <string name="provider_edit">Edit provider</string>
     <string name="provider_name">Name</string>
+    <string name="provider_api_type">API type</string>
     <string name="provider_name_taken">This name is already used</string>
     <string name="provider_name_hint">Deepseek</string>
     <string name="provider_models">Models</string>
@@ -109,7 +117,6 @@
     <string name="subagent_mode_auto">Let the main agent decide</string>
     <string name="subagent_model_unavailable">Model unavailable. Choose another.</string>
     <string name="subagent_system_prompt">System prompt (optional)</string>
-    <string name="subagent_model_data_notice">The provider may receive task details, file contents and tool results.</string>
     <string name="subagent_name_required">Enter a name.</string>
     <string name="subagent_description_required">Enter a purpose.</string>
     <string name="subagent_name_duplicate">A subagent with this name already exists.</string>
@@ -257,6 +264,7 @@
     <string name="chat_attachment_message">(attachment message)</string>
     <string name="chat_interrupted_tool">(This tool call was interrupted and returned no result. Context will be repaired on the next message.)</string>
     <string name="chat_approval_allow_session">Always allow in this session</string>
+    <string name="chat_approval_allow_subagent_run">Always allow for this subagent run</string>
     <string name="chat_approval_deny">Deny</string>
     <string name="chat_approval_changes">Changes</string>
     <string name="chat_approval_allow">Allow this call</string>
@@ -380,7 +388,9 @@
     <string name="ws_external_label">Shared storage · %1$s</string>
     <string name="vm_new_chat">New chat</string>
     <string name="vm_untitled">Untitled session</string>
-    <string name="vm_stop_first">Stop the current task before switching sessions.</string>
+    <string name="drawer_session_running">Conversation in progress</string>
+    <string name="drawer_session_unread_completion">New result in conversation</string>
+    <string name="chat_review_approval">Review pending approval</string>
     <string name="vm_job_killed">Killed</string>
     <string name="vm_job_exit0">Finished (exit 0)</string>
     <string name="vm_job_exit">Finished (exit %1$d)</string>
@@ -418,6 +428,7 @@
     <string name="kernel_mcp_failed">MCP tool call failed: %1$s</string>
     <string name="kernel_mcp_failed_summary">MCP call failed</string>
     <string name="kernel_mcp_not_ready">MCP server does not exist or is disabled.</string>
+    <string name="kernel_mcp_tool_changed">MCP connection or tools changed. Check the connection and start a new request.</string>
     <string name="kernel_file_binary">Cannot read binary file: %1$s</string>
     <string name="kernel_file_range">File %1$s has %2$d lines; start line %3$d is past the end.</string>
     <string name="kernel_file_read_header">File: %1$s (%2$d lines, showing %3$d-%4$d)\n</string>
@@ -472,7 +483,7 @@
     <string name="onboarding_next">Next</string>
     <string name="onboarding_finish">Start using DroidAgent</string>
     <string name="onboarding_provider_title">Connect a model service</string>
-    <string name="onboarding_provider_desc">DroidAgent works with OpenAI-compatible APIs. Add one provider now; you can add more later in Settings.</string>
+    <string name="onboarding_provider_desc">Choose the provider’s API and enter its address and model. You can add more providers in Settings.</string>
     <string name="onboarding_fetch_models">Fetch models</string>
     <string name="onboarding_fetch_desc">Load the available models from the server</string>
     <string name="onboarding_fetch_hint">Enter the API key first. If the service exposes no model list, type a model name below.</string>

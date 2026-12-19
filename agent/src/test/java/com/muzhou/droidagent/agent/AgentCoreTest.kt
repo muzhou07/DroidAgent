@@ -101,9 +101,26 @@ class AgentCoreTest {
         )
         assertTrue(prompt.contains("DroidAgent"))
         assertTrue(prompt.contains("演示"))
-        assertTrue(prompt.contains("写测试"))
+        assertTrue(prompt.contains("[~] 写测试"))
+        assertFalse(prompt.contains("The checklist is empty"))
+        assertTrue(prompt.contains("the next step in_progress before starting it"))
+        assertTrue(prompt.contains("blocked steps pending"))
         assertTrue(prompt.contains("使用中文"))
         assertTrue(prompt.contains("询问") || prompt.contains("Ask"))
+    }
+
+    @Test
+    fun promptSkipsDisabledChecklistTool() {
+        val prompt = PromptBuilder.build(
+            settings = AgentSettings(),
+            workspace = WorkspaceInfo("1", "demo", "local", "/tmp", null, false),
+            todos = emptyList(),
+            projectRules = null,
+            mcpSummary = emptyList(),
+            depth = 0,
+            todoWriteAvailable = false,
+        )
+        assertFalse(prompt.contains("todo_write"))
     }
 
     @Test
@@ -174,6 +191,7 @@ class AgentCoreTest {
 
         assertTrue(prompt.contains("DroidAgent"))
         assertTrue(prompt.contains("代码审查"))
+        assertTrue(prompt.contains("first tool call MUST be todo_write"))
         assertTrue(prompt.contains("只报告可以复现的问题"))
         assertTrue(prompt.contains("Review / review-model"))
         assertTrue(prompt.contains("cannot override workspace boundaries"))

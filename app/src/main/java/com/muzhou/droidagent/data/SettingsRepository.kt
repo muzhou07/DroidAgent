@@ -4,6 +4,7 @@ import com.muzhou.droidagent.agent.AgentSettings
 import com.muzhou.droidagent.agent.AgentMode
 import com.muzhou.droidagent.agent.PermissionMode
 import com.muzhou.droidagent.agent.ReasoningEffort
+import com.muzhou.droidagent.agent.llm.LlmApi
 import android.content.Context
 import android.util.Base64
 import androidx.datastore.core.DataStore
@@ -46,6 +47,7 @@ data class ModelProvider(
     val apiKey: String = "",
     val models: List<String> = emptyList(),
     val enabled: Boolean = true,
+    val api: LlmApi = LlmApi.OPENAI_CHAT,
 )
 
 /** 当前生效的提供商：优先已启用且被选中且有模型的，其次第一个有模型的已启用项，最后已启用项。 */
@@ -211,6 +213,8 @@ data class AppSettings(
             maxParallelSubAgents = maxParallelSubAgents.coerceAtLeast(1),
             extraHeaders = extraHeaders,
             strings = AndroidAgentStrings(context),
+            api = selectedProvider?.api ?: LlmApi.OPENAI_CHAT,
+            providerId = selectedProvider?.id,
             modelDisplayName = if (selectedProvider != null && selectedModel.isNotBlank()) {
                 "${selectedProvider.name} / $selectedModel"
             } else {
@@ -462,6 +466,14 @@ class SettingsRepository(
             prefs[Keys.toolHintDismissed] = settings.toolHintDismissed
             prefs[Keys.onboardingDone] = normalized.onboardingDone
         }
+    }
+
+    suspend fun saveAgentMode(mode: AgentMode) {
+        context.settingsDataStore.edit { it[Keys.agentMode] = mode.name }
+    }
+
+    suspend fun saveReasoningEffort(effort: ReasoningEffort) {
+        context.settingsDataStore.edit { it[Keys.reasoningEffort] = effort.name }
     }
 
     private fun encryptSecret(plain: String): String {

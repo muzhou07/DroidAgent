@@ -1,14 +1,16 @@
 package com.muzhou.droidagent.agent.mcp
 
 import com.muzhou.droidagent.agent.util.AgentJson
+import com.muzhou.droidagent.agent.util.runCancellable
 import com.muzhou.droidagent.agent.util.truncateTail
+import com.muzhou.droidagent.agent.util.useCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -81,9 +83,13 @@ class HttpMcpClient(
         }
     }
 
-    suspend fun callTool(name: String, arguments: JsonObject): McpToolResult {
-        connect()
+    internal suspend fun callTool(
+        name: String,
+        arguments: JsonObject,
+        isCurrent: suspend () -> Boolean,
+    ): McpToolResult? {
         val result = mutex.withLock {
+            if (!connected || !isCurrent()) return null
             rpcLocked(
                 "tools/call",
                 buildJsonObject {
@@ -110,13 +116,7 @@ class HttpMcpClient(
                         .header("Mcp-Session-Id", sessionId!!)
                         .apply { config.headers.forEach { (k, v) -> header(k, v) } }
                         .build()
-                    val call = http.newCall(request)
-                    val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
-                    try {
-                        call.execute().close()
-                    } finally {
-                        cancelHandle.dispose()
-                    }
+                    http.newCall(request).useCancellable { }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -170,45 +170,59 @@ class HttpMcpClient(
         sessionId?.let { requestBuilder.header("Mcp-Session-Id", it) }
         protocolVersion?.let { requestBuilder.header("MCP-Protocol-Version", it) }
         val call = http.newCall(requestBuilder.build())
-        val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
         try {
-            val response: Response = try {
-                call.execute()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                throw McpException("Unable to connect to MCP server: ${e.message}")
-            }
-            response.use { resp ->
-                resp.header("Mcp-Session-Id")?.let { sessionId = it }
-                if (!resp.isSuccessful) {
-                    if (resp.code == 400 || resp.code == 404) {
-                        // 会话失效/路由不存在：下一次调用应重新 initialize。
-                        connected = false
-                        sessionId = null
-                        protocolVersion = null
+            call.runCancellable { activeCall ->
+                val response: Response = try {
+                    activeCall.execute()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    throw McpException("Unable to connect to MCP server: ${e.message}")
+                }
+                response.use { resp ->
+                    resp.header("Mcp-Session-Id")?.let { sessionId = it }
+                    if (!resp.isSuccessful) {
+                        if (resp.code == 400 || resp.code == 404) {
+                            // 会话失效/路由不存在：下一次调用应重新 initialize。
+                            connected = false
+                            sessionId = null
+                            protocolVersion = null
+                        }
+                        val body = runCatching {
+                            resp.peekBody(MAX_RESPONSE_BYTES).string()
+                        }.getOrNull().orEmpty()
+                        throw McpException("MCP request failed HTTP ${resp.code}: ${truncateTail(body, 400)}")
                     }
-                    val body = runCatching {
-                        resp.peekBody(MAX_RESPONSE_BYTES).string()
-                    }.getOrNull().orEmpty()
-                    throw McpException("MCP request failed HTTP ${resp.code}: ${truncateTail(body, 400)}")
-                }
-                if (isNotification || resp.code == 202 || resp.code == 204) return@withContext null
-                val contentType = resp.header("Content-Type").orEmpty().lowercase()
-                val body = resp.body ?: throw McpException("MCP response is empty")
-                val length = body.contentLength()
-                if (length > MAX_RESPONSE_BYTES) {
-                    throw McpException("MCP response is too large (${length} bytes)")
-                }
-                if (contentType.contains("text/event-stream")) {
-                    val result = readSseForId(body.source(), id)
-                    result ?: throw McpException("No matching id found in MCP SSE response")
-                } else {
-                    parseRpcResult(resp.peekBody(MAX_RESPONSE_BYTES).string())
+                    if (isNotification || resp.code == 202 || resp.code == 204) return@runCancellable null
+                    val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                    val body = resp.body ?: throw McpException("MCP response is empty")
+                    val length = body.contentLength()
+                    if (length > MAX_RESPONSE_BYTES) {
+                        throw McpException("MCP response is too large (${length} bytes)")
+                    }
+                    if (contentType.contains("text/event-stream")) {
+                        val result = readSseForId(body.source(), id)
+                        result ?: throw McpException("No matching id found in MCP SSE response")
+                    } else {
+                        parseRpcResult(resp.peekBody(MAX_RESPONSE_BYTES).string())
+                    }
                 }
             }
-        } finally {
-            cancelHandle.dispose()
+        } catch (cancelled: CancellationException) {
+            if (method == "tools/call" && id != null && call.isExecuted()) {
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(1_500) {
+                        try {
+                            rpcLocked("notifications/cancelled", buildJsonObject { put("requestId", id) }, isNotification = true)
+                        } catch (cancelledNotification: CancellationException) {
+                            throw cancelledNotification
+                        } catch (_: Exception) {
+                            // The original HTTP call is already locally cancelled.
+                        }
+                    }
+                }
+            }
+            throw cancelled
         }
     }
 

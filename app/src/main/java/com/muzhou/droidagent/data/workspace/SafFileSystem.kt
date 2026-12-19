@@ -10,6 +10,8 @@ import com.muzhou.droidagent.agent.workspace.VirtualFileSystem
 import com.muzhou.droidagent.agent.workspace.childRelative
 import com.muzhou.droidagent.agent.workspace.normalizeRelative
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -109,6 +111,7 @@ class SafFileSystem(
         if (doc.isDirectory && recursive) {
             doc.listFiles().forEach { deleteDocumentRecursive(it) }
         }
+        currentCoroutineContext().ensureActive()
         doc.delete()
     }
 
@@ -136,8 +139,10 @@ class SafFileSystem(
             results
         }
 
-    private fun deleteDocumentRecursive(doc: DocumentFile) {
+    private suspend fun deleteDocumentRecursive(doc: DocumentFile) {
+        currentCoroutineContext().ensureActive()
         if (doc.isDirectory) doc.listFiles().forEach { deleteDocumentRecursive(it) }
+        currentCoroutineContext().ensureActive()
         doc.delete()
     }
 

@@ -9,11 +9,13 @@ import com.muzhou.droidagent.agent.shell.killProcessTree
 import com.muzhou.droidagent.agent.workspace.Workspace
 import com.muzhou.droidagent.agent.workspace.WorkspaceKind
 import com.muzhou.droidagent.data.workspace.WorkspaceFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.job
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -55,81 +57,58 @@ class LocalShellExecutor(
             runCatching { pidFile.delete() }
             return@withContext ShellResult(1, "", "Failed to start shell: ${e.message}", backend = backendName)
         }
-        val cancelHandle = currentCoroutineContext().job.invokeOnCompletion {
+        fun stopProcess() {
+            val pid = runCatching { pidFile.readText().trim().toLongOrNull() }.getOrNull() ?: pidOf(process)
+            if (process.isAlive) killProcessTree(pid) { value -> android.os.Process.sendSignal(value.toInt(), 9) }
             runCatching { process.destroyForcibly() }
-            val pid = runCatching { pidFile.readText().trim().toLongOrNull() }.getOrNull()
-                ?: pidOf(process)
-            if (pid > 0) {
-                killProcessTree(pid) { value -> android.os.Process.sendSignal(value.toInt(), 9) }
-            }
+            runCatching { process.inputStream.close() }
+            runCatching { process.errorStream.close() }
         }
         try {
-        val pidFromFile = runCatching {
-            repeat(30) {
-                pidFile.takeIf { it.exists() }?.readText()?.trim()?.toLongOrNull()?.let { pid ->
-                    if (pid > 0) return@runCatching pid
-                }
-                Thread.sleep(10)
-            }
-            null
-        }.getOrNull()
-        // StringBuffer: pump 线程可能在 join 超时后仍存活，主线程读取时必须线程安全。
-        val stdout = StringBuffer()
-        val stderr = StringBuffer()
-        fun pump(source: java.io.InputStream, target: StringBuffer) {
-            runCatching {
-                source.bufferedReader().useLines { lines ->
-                    lines.forEach { line ->
-                        if (target.length < maxCapture) target.append(line).append('\n')
+            // The pump threads may outlive a bounded join if an inherited stream stays open.
+            val stdout = StringBuffer()
+            val stderr = StringBuffer()
+            fun pump(source: java.io.InputStream, target: StringBuffer) {
+                runCatching {
+                    source.bufferedReader().useLines { lines ->
+                        lines.forEach { line ->
+                            if (target.length < maxCapture) target.append(line).append('\n')
+                        }
                     }
                 }
             }
-        }
-        val outThread = thread(name = "droidagent-stdout", isDaemon = true) {
-            pump(process.inputStream, stdout)
-        }
-        val errThread = thread(name = "droidagent-stderr", isDaemon = true) {
-            pump(process.errorStream, stderr)
-        }
-        val finished = try {
-            if (timeoutMs <= 0) {
-                process.waitFor()
-                true
-            } else {
-                process.waitFor(timeoutMs.coerceIn(1_000, 900_000), TimeUnit.MILLISECONDS)
+            val outThread = thread(name = "droidagent-stdout", isDaemon = true) {
+                pump(process.inputStream, stdout)
             }
-        } catch (e: InterruptedException) {
-            false
-        }
-        val timedOut = !finished
-        val shellPid = pidFromFile ?: pidOf(process)
-        if (!finished) {
-            killProcessTree(shellPid) { pid -> android.os.Process.sendSignal(pid.toInt(), 9) }
-            runCatching { process.inputStream.close() }
-            runCatching { process.errorStream.close() }
-            process.destroy()
-            runCatching { process.waitFor(2, TimeUnit.SECONDS) }
-            process.destroyForcibly()
-        }
-        outThread.join(2_000)
-        errThread.join(2_000)
-        if (outThread.isAlive || errThread.isAlive) {
-            killProcessTree(shellPid) { pid -> android.os.Process.sendSignal(pid.toInt(), 9) }
-            runCatching { process.inputStream.close() }
-            runCatching { process.errorStream.close() }
-            outThread.join(500)
-            errThread.join(500)
-        }
-        ShellResult(
-            exitCode = if (timedOut) -1 else runCatching { process.exitValue() }.getOrDefault(-1),
-            stdout = stdout.toString(),
-            stderr = stderr.toString() + if (timedOut) "\nCommand timed out; the process tree was terminated." else "",
-            timedOut = timedOut,
-            backend = backendName,
-            durationMs = System.currentTimeMillis() - started,
-        )
+            val errThread = thread(name = "droidagent-stderr", isDaemon = true) {
+                pump(process.errorStream, stderr)
+            }
+            val finished = runInterruptible {
+                if (timeoutMs <= 0) {
+                    process.waitFor()
+                    true
+                } else {
+                    process.waitFor(timeoutMs.coerceIn(1_000, 900_000), TimeUnit.MILLISECONDS)
+                }
+            }
+            if (!finished) stopProcess()
+            runInterruptible {
+                outThread.join(2_000)
+                errThread.join(2_000)
+            }
+            if (finished && (outThread.isAlive || errThread.isAlive)) stopProcess()
+            ShellResult(
+                exitCode = if (finished) process.exitValue() else -1,
+                stdout = stdout.toString(),
+                stderr = stderr.toString() + if (!finished) "\nCommand timed out; the process tree was terminated." else "",
+                timedOut = !finished,
+                backend = backendName,
+                durationMs = System.currentTimeMillis() - started,
+            )
+        } catch (cancelled: CancellationException) {
+            stopProcess()
+            throw cancelled
         } finally {
-            cancelHandle.dispose()
             runCatching { process.outputStream.close() }
             runCatching { pidFile.delete() }
         }
@@ -166,15 +145,35 @@ class TermuxShellExecutor(
         if (!available) {
             return@withContext ShellResult(1, "", "Termux unavailable (not installed or RUN_COMMAND not granted)", backend = backendName)
         }
-        val token = UUID.randomUUID().toString().take(8)
+        val token = UUID.randomUUID().toString()
         val marker = "__DROIDAGENT_EXIT_${token}__"
-        val log = File(root, ".droidagent_exec_$token.log")
-        runCatching { log.delete() }
+        val sharedJobs = File(root.canonicalFile, jobRoot.name)
+        if (sharedJobs.canonicalFile != sharedJobs) {
+            return@withContext ShellResult(1, "", "Termux command state must stay inside the shared workspace", backend = backendName)
+        }
+        val directory = File(sharedJobs, "exec_$token")
+        val log = File(directory, "output")
+        val active = File(directory, "active")
+        val stopped = File(directory, "stopped")
+        if (!directory.mkdirs() || !runCatching { active.createNewFile() }.getOrDefault(false)) {
+            directory.delete()
+            return@withContext ShellResult(1, "", "Cannot create Termux command state in the shared workspace", backend = backendName)
+        }
+        val activePath = shellQuote(active.absolutePath)
+        val logPath = shellQuote(log.absolutePath)
+        val stoppedPath = shellQuote(stopped.absolutePath)
+        // Bash monitor mode lets Termux stop this command group without crossing Android UIDs.
         val script = buildString {
             append("cd ").append(shellQuote(root.absolutePath)).append(" || exit 97\n")
-            append("( ").append(command).append("\n) > ").append(shellQuote(log.absolutePath)).append(" 2>&1\n")
-            append("__rc=$?\n")
-            append("printf '\\n").append(marker).append("%s\\n' \"\$__rc\" >> ").append(shellQuote(log.absolutePath))
+            append("[ -f $activePath ] || exit 130\n")
+            append("set -m\n")
+            append("( [ -f $activePath ] || exit 130; ").append(command).append("\n) > $logPath 2>&1 &\n")
+            append("__droidagent_pid=\$!\n")
+            append("while [ -f $activePath ] && [ \"\$(jobs -pr)\" = \"\$__droidagent_pid\" ]; do sleep 0.2; done\n")
+            append("if [ ! -f $activePath ]; then kill -KILL -- \"-\$__droidagent_pid\" 2>/dev/null; fi\n")
+            append("wait \"\$__droidagent_pid\" 2>/dev/null; __droidagent_rc=\$?\n")
+            append("if [ -f $activePath ]; then printf '\\n").append(marker)
+                .append("%s\\n' \"\$__droidagent_rc\" >> $logPath; else : > $stoppedPath; fi\n")
         }
         val intent = Intent(ACTION_RUN_COMMAND).apply {
             setClassName(TERMUX_PACKAGE, RUN_COMMAND_SERVICE)
@@ -187,6 +186,8 @@ class TermuxShellExecutor(
         }
         val startResult = runCatching { context.startService(intent) }
         if (startResult.isFailure) {
+            active.delete()
+            directory.delete()
             val error = startResult.exceptionOrNull()
             return@withContext ShellResult(
                 1,
@@ -206,53 +207,63 @@ class TermuxShellExecutor(
         } else {
             Long.MAX_VALUE
         }
-        try {
-        var content = ""
         var exit: Int? = null
-        var sawLog = false
-        while (timeoutMs <= 0 || System.currentTimeMillis() < deadline) {
-            delay(200)
-            if (!log.exists()) {
-                if (System.currentTimeMillis() - started > 10_000) {
-                    return@withContext ShellResult(
-                        1,
-                        "",
-                        "Termux did not start the command. Please check:\n" +
-                            "1. allow-external-apps=true is enabled in Termux and Termux has been restarted;\n" +
-                            "2. termux-setup-storage has been run in Termux and storage permission granted;\n" +
-                            "3. DroidAgent has been granted the RUN_COMMAND permission.",
-                        backend = backendName,
-                    )
+        try {
+            var content = ""
+            var sawLog = false
+            while (timeoutMs <= 0 || System.currentTimeMillis() < deadline) {
+                delay(200)
+                if (!log.exists()) {
+                    if (System.currentTimeMillis() - started > 10_000) {
+                        return@withContext ShellResult(
+                            1,
+                            "",
+                            "Termux did not start the command. Please check:\n" +
+                                "1. allow-external-apps=true is enabled in Termux and Termux has been restarted;\n" +
+                                "2. termux-setup-storage has been run in Termux and storage permission granted;\n" +
+                                "3. DroidAgent has been granted the RUN_COMMAND permission.",
+                            backend = backendName,
+                        )
+                    }
+                    continue
                 }
-                continue
+                sawLog = true
+                content = readTail(log)
+                val markerIndex = content.lastIndexOf(marker)
+                if (markerIndex >= 0) {
+                    val exitText = content.substring(markerIndex + marker.length).trim().takeWhile { it.isDigit() || it == '-' }
+                    exit = exitText.toIntOrNull()
+                    content = content.substring(0, markerIndex)
+                    break
+                }
             }
-            sawLog = true
-            content = readTail(log)
-            val markerIndex = content.lastIndexOf(marker)
-            if (markerIndex >= 0) {
-                val exitText = content.substring(markerIndex + marker.length).trim().takeWhile { it.isDigit() || it == '-' }
-                exit = exitText.toIntOrNull()
-                content = content.substring(0, markerIndex)
-                break
-            }
-        }
-        val timedOut = exit == null
-        val cleaned = content.trimEnd()
-        ShellResult(
-            exitCode = exit ?: -1,
-            stdout = cleaned,
-            stderr = if (timedOut) {
-                if (sawLog) "Termux command timed out (the background task may still be running)"
-                else "Termux did not start the command. Check allow-external-apps and storage permission."
-            } else {
-                ""
-            },
-            timedOut = timedOut,
-            backend = backendName,
-            durationMs = System.currentTimeMillis() - started,
-        )
+            val timedOut = exit == null
+            val cleaned = content.trimEnd()
+            ShellResult(
+                exitCode = exit ?: -1,
+                stdout = cleaned,
+                stderr = if (timedOut) {
+                    if (sawLog) "Termux command timed out. Stop requested for the command process group."
+                    else "Termux did not start the command. Check allow-external-apps and storage permission."
+                } else {
+                    ""
+                },
+                timedOut = timedOut,
+                backend = backendName,
+                durationMs = System.currentTimeMillis() - started,
+            )
         } finally {
+            runCatching { active.delete() }
+            if (exit == null) {
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(1_500) {
+                        while (!stopped.exists()) delay(50)
+                    }
+                }
+            }
             runCatching { log.delete() }
+            runCatching { stopped.delete() }
+            runCatching { directory.delete() }
         }
     }
 

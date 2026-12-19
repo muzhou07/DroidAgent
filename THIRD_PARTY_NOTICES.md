@@ -9,6 +9,7 @@
 | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | MIT | Agent 架构、工具/MCP/工作区设计参考 |
 | [compose-miuix-ui/miuix](https://github.com/compose-miuix-ui/miuix) | Apache-2.0 | 菜单、输入框、滑块等界面风格参考 |
 | [AAswordman/Operit](https://github.com/AAswordman/Operit) | LGPL-3.0 | 网页搜索/访问工具的交互与架构参考；未复制源代码 |
+| [termux/termux-app](https://github.com/termux/termux-app) | GPL-3.0-only | 前台保活通知的生命周期、退出与唤醒锁交互参考 |
 
 本项目未直接复制上述项目的源代码；界面、架构与网页工具为 Kotlin/Compose 独立实现。Operit 仅作为设计参考，其 LGPL-3.0 代码未并入本项目。
 

@@ -2,6 +2,8 @@
 
 > 本文件供在本仓库工作的开发者和 AI 编码工具参考。作者：[muzhou07](https://github.com/muzhou07)。
 
+开始新任务时，如果存在 [本地开发笔记](notes/README.md)，先读其索引和当前任务相关的条目。笔记记录开发偏好和交接状态，以当前用户要求和工作区实际状态为准。
+
 ## 0. 项目目标与开发格言
 
 > **拒绝多余功能，只做最纯粹的 Android AI Agent。**
@@ -22,7 +24,7 @@ DroidAgent 只做一件事：把 AI Agent 以原生 Android 应用的方式做�
 
 - **形态**：原生 Android 应用，Kotlin + Jetpack Compose，不使用 Node、React Native；WebView 仅用于网页搜索/抓取兜底，不用于应用 UI。
 - **包名**：`com.muzhou.droidagent`；Debug 变体为 `com.muzhou.droidagent.debug`。
-- **版本**：`1.5.0`（versionCode 11）。
+- **版本**：`1.5.1`（versionCode 12）。
 - **SDK**：`minSdk 26`、`targetSdk 35`、`compileSdk 35`。
 - **工具链**：JDK 17、Gradle 8.9、AGP 8.7.3、Kotlin 2.0.21。
 - **模块**：
@@ -59,7 +61,7 @@ agent/src/main/java/com/muzhou/droidagent/agent/
   AgentLoop.kt          工具调用循环、审批入口、上下文压缩、消息提交
   PromptBuilder.kt      系统提示词、项目规则、压缩提示词
   AgentSettings.kt      PermissionMode / ReasoningEffort / 运行参数
-  llm/                  OpenAI 兼容客户端、请求/响应模型、SSE
+  llm/                  Chat Completions、Responses、Anthropic Messages、Gemini 适配器与 SSE
   history/              历史清洗纯函数（sanitize / forRequest）
   tool/                 AgentTool 接口、内置工具、审批数据结构
   workspace/            VFS 接口、本地文件系统
@@ -85,11 +87,16 @@ app/src/main/java/com/muzhou/droidagent/
 ### 关键数据
 
 - DataStore：`droidagent_settings`，包含 `api_key`、`tavily_key`、`extra_headers`、`agent_mode`、`last_workspace_id`、`onboarding_done` 等。
-- SQLite：`droidagent.db`，当前 `DB_VERSION = 8`，启用 WAL。
+- SQLite：`droidagent.db`，当前 `DB_VERSION = 9`，启用 WAL。后台完成后未查看的标记保存在 `sessions.unread_completion`。
 - 表：`sessions`、`messages`、`workspaces`、`mcp_servers`、`subagent_profiles`。
 - 密钥：`SecretCrypto` 使用 Android Keystore（AES/GCM，别名 `droidagent_secret_key_v1`），存储格式 `v1:<Base64(IV+密文)>`。
 
 ## 4. 关键流程
+
+### 后台保活
+
+- 启动应用且允许通知时，由 `MainActivity` 启动 `KeepAliveService`。前台服务在回到桌面或划掉最近任务后仍保留，通知可打开应用、切换 CPU 唤醒锁或退出。唤醒锁由用户手动开启，退出或服务销毁时释放。
+- 通知的「退出」会关闭应用任务并终止本应用管理的后台 Shell 任务。前台服务由用户打开应用时启动，系统停止服务后不自动重启。
 
 ### Agent 循环
 `ChatViewModel` → `AgentRunner.run()` → `AgentLoop.run()`：
@@ -99,6 +106,11 @@ app/src/main/java/com/muzhou/droidagent/
 3. 无工具调用则结束；有工具调用则逐个审批并执行。
 4. 工具结果写回历史并持久化，进入下一轮。
 5. 接近上下文窗口时调用模型生成摘要，保留最近消息。
+
+- 加载会话期间暂缓新发送或重新生成。每个会话可独立运行一轮，切换会话不影响正在进行的请求。流式消息、审批、停止与落库使用本次运行绑定的会话 ID。
+- 重新生成按钮只出现在最新一轮的可重试回答上，点击时校验回答 ID。
+- 重新生成期间保留旧回答，完整的新回答通过事务替换旧记录。失败或停止时保留旧回答和本次工具调用记录。
+- 停止运行会取消本轮模型、工具、子代理和本轮启动的 Shell 后台任务。MCP 客户端关闭请求并向服务端发送取消通知。
 
 ### 首次启动引导
 - 入口在 `DroidAgentRoot`：`SettingsRepository.onboardingDone` 为 `null` 时等待 DataStore；为 `false` 且 `shouldShowOnboarding()` 为真时显示 `ui/onboarding/OnboardingScreen`。
@@ -122,7 +134,8 @@ app/src/main/java/com/muzhou/droidagent/
 ### 审批
 - 审批入口在 `AgentLoop.executeTool()`。
 - `AgentTool.mutating = true` 的工具在 `ASK` 模式需要审批。
-- `ALLOW_SESSION` 会把工具名加入 `AgentSessionContext.allowedTools`。
+- `ALLOW_SESSION` 按工具名和执行身份记录在内存中。主代理的授权在同一会话内跨轮复用，删除会话或退出应用进程后失效。子代理的授权仅在本次子代理运行中有效。
+- 授权复用前仍检查 Plan、只读与工具开关。MCP 工具目录刷新或 Shell 后端切换后，对应工具需要重新审批。
 - 审批 UI 在 `ui/chat/ApprovalSheet.kt`，展示命令、参数与 diff。
 - 新增写操作必须经过审批层，并设置 `mutating = true`、实现有意义的 `approvalPreview()`。
 
@@ -133,8 +146,10 @@ app/src/main/java/com/muzhou/droidagent/
 - 冷启动调用 `deleteEmptyDrafts()` 清理空草稿。
 
 ### 设置与密钥
+- 聊天快捷入口只写入各自的模式或思考强度字段。
 - `SettingsRepository.settingsState` 是全局可空的 `StateFlow`，UI 必须先等它非空再初始化草稿；`settings` 是其非空视图。
 - API Key / Tavily Key / 自定义请求头 / MCP 请求头必须加密存储。
+- 提供商按 `LlmApi` 选择协议，旧配置缺省为 Chat Completions。主代理、子代理、摘要、标题与模型列表共用提供商协议配置。厂商专用的续接数据存入消息 JSON，仅向匹配的提供商、端点和模型回送。
 - 加密失败时**不能回退为明文**，并中止本次保存；解密失败时保留旧密文，不得用空值覆盖提供商配置。
 - HTTPS 请求失败**不得自动降级为 HTTP**；需要明文服务时必须由用户显式填写 `http://`。
 
@@ -144,13 +159,14 @@ app/src/main/java/com/muzhou/droidagent/
 - 本地 VFS 使用 canonical path 防路径穿越；符号链接不得越界，删除/重命名 symlink 只操作链接本身，递归删除不跟随 symlink。
 - Shell：`ShellProvider` 根据工作区选择 `LocalShellExecutor` 或 `TermuxShellExecutor`。
 - Termux 需要 `allow-external-apps=true`、`termux-setup-storage`、`RUN_COMMAND` 权限；未满足时返回明确提示，不静默等待。
-- 后台任务：`ShellJobManager`，工具为 `job_list` / `job_output` / `job_kill`；Termux 后端把 pid/日志/返回码放在工作区共享目录，kill 通过 Termux 执行。
+- 后台任务由 `ShellJobManager` 以主会话 ID 管理。主代理及同会话的子代理通过 `job_list`、`job_output`、`job_kill` 管理这些任务，删除会话时终止其后台任务。停止当前轮次时按运行 ID 取消该轮启动的任务。Termux 从共享工作区读取取消信号并终止对应的命令进程组。
 
 ### MCP
 - 仅支持 Streamable HTTP（2025-03-26）。
 - `McpManager` 负责连接、工具发现与代理。
-- 工具名格式 `mcp__<server>__<tool>`。
+- 工具调用名仅由 MCP 工具自身名称生成：前缀 `mcp_`，名称转为小写 ASCII 字母、数字、下划线或连字符，其他字符归一为下划线；重名时追加序号，不包含服务器配置名。
 - MCP 工具默认视为 `mutating`，除非服务器声明 `readOnlyHint = true`。
+- MCP 调用绑定生成工具代理时的连接与工具清单。刷新后，过期代理会拒绝执行，并提示确认连接后发起新请求。
 
 ### Web
 - `WebTools` 负责搜索与抓取。
@@ -192,6 +208,7 @@ app/src/main/java/com/muzhou/droidagent/
 - 中文文案，表达简洁，避免空泛描述。
 - 错误统一使用会话内红色消息。
 - 思考内容默认折叠；当前推理自动展开，允许同时展开多个。
+- 相邻的思考卡片与工具调用卡片使用 6dp 间距。工具调用卡片默认折叠，执行失败时可点开查看错误输出。
 - 弹窗统一使用 `MiuixWindowDialog`（危险操作 `confirmDanger = true`），弹出菜单使用 `MiuixDropdownMenu`；底部 Sheet 仍使用 Material 3。
 - 新弹出菜单使用自定义锚点定位（4–6dp）。
 - 保持深/浅色主题颜色来自 `DsTheme.colors`，不要硬编码颜色。
@@ -270,7 +287,8 @@ keyPassword=******
 - `README.md`：英文主文档（功能、构建、测试、限制、用法）
 - `README_zh.md`：中文版 README，与英文版保持同步
 - `SECURITY.md`：安全设计、已知风险、报告渠道
-- `docs/RELEASE_NOTES_v1.5.0.md`：当前版本说明与产物
+- `docs/RELEASE_NOTES_v1.5.0.md`：已发布版本说明与产物
+- `docs/RELEASE_NOTES_v1.5.1.md`：当前版本说明与产物
 - `THIRD_PARTY_NOTICES.md`：依赖与参考项目
 - `AGENTS.md`：开发流程、约束、命令
 - `docs/screenshots/`：UI 变化

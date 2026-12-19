@@ -29,6 +29,15 @@ data class ToolCall(
  * （文本 / image_url），因此保留原始 JsonElement。
  */
 @Serializable
+data class NativeContinuation(
+    val api: LlmApi,
+    val endpointFingerprint: String,
+    val providerId: String?,
+    val model: String,
+    val parts: List<JsonObject>,
+)
+
+@Serializable
 data class ChatMessage(
     val role: String,
     val content: JsonElement? = null,
@@ -40,6 +49,7 @@ data class ChatMessage(
     @SerialName("is_error") val isError: Boolean? = null,
     /** 本地卡片数据，由历史清洗在发送模型请求前移除。 */
     @SerialName("subagent_run") val subagentRun: SubagentRunInfo? = null,
+    @SerialName("native_continuation") val nativeContinuation: NativeContinuation? = null,
 ) {
     fun plainText(): String = when (val value = content) {
         null, is JsonNull -> ""
@@ -74,11 +84,13 @@ data class ChatMessage(
             text: String,
             reasoning: String? = null,
             toolCalls: List<ToolCall>? = null,
+            nativeContinuation: NativeContinuation? = null,
         ) = ChatMessage(
             role = "assistant",
             content = if (text.isEmpty()) JsonNull else JsonPrimitive(text),
             reasoningContent = reasoning?.takeIf { it.isNotBlank() },
             toolCalls = toolCalls?.takeIf { it.isNotEmpty() },
+            nativeContinuation = nativeContinuation,
         )
         fun tool(toolCallId: String, name: String, content: String, isError: Boolean = false) = ChatMessage(
             role = "tool",

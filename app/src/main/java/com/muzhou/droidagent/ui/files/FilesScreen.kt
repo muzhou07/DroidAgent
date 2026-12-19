@@ -208,6 +208,7 @@ fun FilesScreen(
                             Text(
                                 text = entry.name,
                                 fontSize = 13.sp,
+                                lineHeight = 16.sp,
                                 color = colors.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -216,6 +217,7 @@ fun FilesScreen(
                                 Text(
                                     formatBytes(entry.size),
                                     fontSize = 9.5.sp,
+                                    lineHeight = 12.sp,
                                     color = colors.textTertiary,
                                 )
                             }

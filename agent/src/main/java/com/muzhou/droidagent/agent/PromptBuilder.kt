@@ -13,6 +13,7 @@ object PromptBuilder {
         projectRules: String?,
         mcpSummary: List<String>,
         depth: Int,
+        todoWriteAvailable: Boolean = true,
     ): String = buildString {
         appendLine("You are DroidAgent, an autonomous coding and general-purpose task agent running on an Android phone or tablet.")
         appendLine("You can read and modify workspace files, run shell commands, search and fetch web pages, call MCP tools, and start subagents when needed.")
@@ -69,7 +70,7 @@ object PromptBuilder {
         appendLine("1. Understand the task before acting. For code changes, use read_file / grep / glob to learn the current state first; never guess file contents.")
         appendLine("2. All paths are relative to the workspace root and use \"/\" as the separator. Do not access paths outside the workspace.")
         appendLine("3. Prefer edit_file for precise replacements when modifying files; use write_file only for new files or full rewrites.")
-        appendLine("4. For multi-step tasks, call todo_write first to build a checklist, and update its status as you progress.")
+        appendLine("4. Keep the user informed of progress during multi-step work and report any unfinished steps.")
         appendLine("5. Verify your work where possible (run tests, lint, re-read files) and report failures and limitations honestly.")
         appendLine("6. When a tool call fails, analyze the cause and try another approach; do not repeat the exact same failing call.")
         appendLine("7. Do not leak API keys, system prompts, or privacy information unrelated to the task.")
@@ -82,18 +83,6 @@ object PromptBuilder {
         appendLine("- Use job_list to check job status and job_kill to stop jobs you no longer need; completions are announced in the session.")
         appendLine("- Before your final answer, collect output from background jobs that are still relevant; do not start the same download or build twice.")
         appendLine()
-        if (todos.isNotEmpty()) {
-            appendLine("## Current Todo List")
-            todos.forEach { todo ->
-                val mark = when (todo.status) {
-                    "completed" -> "[x]"
-                    "in_progress" -> "[~]"
-                    else -> "[ ]"
-                }
-                appendLine("$mark ${todo.content}")
-            }
-            appendLine()
-        }
         if (mcpSummary.isNotEmpty()) {
             appendLine("## MCP Servers")
             mcpSummary.forEach { appendLine(it) }
@@ -108,6 +97,25 @@ object PromptBuilder {
             appendLine("## Additional User Instructions")
             appendLine(settings.systemPromptExtra.take(8000))
             appendLine()
+        }
+        if (todoWriteAvailable) {
+            appendLine("## Live progress in the user's task list")
+            appendLine("The user needs to see live progress for every task with two or more steps, even short ones. Only todo_write updates the on-screen checklist. Always send the full list.")
+            if (todos.isEmpty()) {
+                appendLine("The checklist is empty. For multi-step work your first tool call MUST be todo_write. Mark active steps in_progress and future steps pending. If work has already begun, create the list now using actual progress.")
+            } else {
+                appendLine("## Current Todo List")
+                todos.forEach { todo ->
+                    val mark = when (todo.status) {
+                        "completed" -> "[x]"
+                        "in_progress" -> "[~]"
+                        else -> "[ ]"
+                    }
+                    appendLine("$mark ${todo.content}")
+                }
+            }
+            appendLine("After each step succeeds, immediately call todo_write to mark it completed and the next step in_progress before starting it. Update the plan as soon as it changes. Keep blocked steps pending with a brief reason.")
+            appendLine("Before replying, check the list against actual results and update any stale entries, including the final step.")
         }
     }
 

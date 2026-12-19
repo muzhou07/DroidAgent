@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DroidAgent</string>
+    <string name="keep_alive_channel">后台保活</string>
+    <string name="keep_alive_running">保持应用在后台可用</string>
+    <string name="keep_alive_awake">后台运行中 · 已持有唤醒锁</string>
+    <string name="keep_alive_exit">退出</string>
+    <string name="keep_alive_keep_awake">获取唤醒锁</string>
+    <string name="keep_alive_allow_sleep">释放唤醒锁</string>
 
     <!-- Common -->
     <string name="action_back">返回</string>
@@ -36,6 +42,7 @@
     <string name="provider_add">添加提供商</string>
     <string name="provider_edit">编辑提供商</string>
     <string name="provider_name">名称</string>
+    <string name="provider_api_type">API 类型</string>
     <string name="provider_name_taken">该名称已被使用</string>
     <string name="provider_name_hint">Deepseek</string>
     <string name="provider_models">模型列表</string>
@@ -108,7 +115,7 @@
     <string name="subagent_mode_auto">主代理决定</string>
     <string name="subagent_model_unavailable">模型不可用，请重新选择。</string>
     <string name="subagent_system_prompt">系统提示词（选填）</string>
-    <string name="subagent_model_data_notice">任务、文件内容和工具结果可能发给该提供商。</string>
+    <string name="chat_quick_setting_save_failed">聊天设置保存失败，请重试。</string>
     <string name="subagent_name_required">请输入名称。</string>
     <string name="subagent_description_required">请输入作用简介。</string>
     <string name="subagent_name_duplicate">已存在同名子代理。</string>
@@ -255,6 +262,7 @@
     <string name="chat_attachment_message">（附件消息）</string>
     <string name="chat_interrupted_tool">（该工具调用被中断，未返回结果。下次发送消息时会自动补全上下文。）</string>
     <string name="chat_approval_allow_session">本会话始终允许</string>
+    <string name="chat_approval_allow_subagent_run">本次子代理运行始终允许</string>
     <string name="chat_approval_deny">拒绝</string>
     <string name="chat_approval_changes">变更</string>
     <string name="chat_approval_allow">允许本次执行</string>
@@ -378,7 +386,9 @@
     <string name="ws_external_label">共享存储 · %1$s</string>
     <string name="vm_new_chat">新对话</string>
     <string name="vm_untitled">未命名会话</string>
-    <string name="vm_stop_first">请先停止当前任务，再切换会话</string>
+    <string name="drawer_session_running">会话运行中</string>
+    <string name="drawer_session_unread_completion">会话有未查看的结果</string>
+    <string name="chat_review_approval">查看待审批操作</string>
     <string name="vm_job_killed">已终止</string>
     <string name="vm_job_exit0">已完成（退出码 0）</string>
     <string name="vm_job_exit">已结束（退出码 %1$d）</string>
@@ -416,6 +426,7 @@
     <string name="kernel_mcp_failed">MCP 工具调用失败：%1$s</string>
     <string name="kernel_mcp_failed_summary">MCP 调用失败</string>
     <string name="kernel_mcp_not_ready">MCP 服务器不存在或已禁用。</string>
+    <string name="kernel_mcp_tool_changed">MCP 连接或工具已更新。请确认服务器已连接，再发起新请求。</string>
     <string name="kernel_file_binary">无法读取二进制文件：%1$s</string>
     <string name="kernel_file_range">文件 %1$s 共 %2$d 行，起始行 %3$d 超出末尾。</string>
     <string name="kernel_file_read_header">文件：%1$s（共 %2$d 行，显示 %3$d-%4$d）\n</string>
@@ -470,7 +481,7 @@
     <string name="onboarding_next">下一步</string>
     <string name="onboarding_finish">开始使用 DroidAgent</string>
     <string name="onboarding_provider_title">连接模型服务</string>
-    <string name="onboarding_provider_desc">支持 OpenAI 兼容接口。现在添加一个提供商，之后可在设置中继续添加。</string>
+    <string name="onboarding_provider_desc">选择提供商使用的 API，填写接口地址和模型。之后可在设置中添加其他提供商。</string>
     <string name="onboarding_fetch_models">获取模型列表</string>
     <string name="onboarding_fetch_desc">从服务端读取可用模型</string>
     <string name="onboarding_fetch_hint">先填写 API Key。如果服务不提供模型列表，可在下方手动输入模型名称。</string>

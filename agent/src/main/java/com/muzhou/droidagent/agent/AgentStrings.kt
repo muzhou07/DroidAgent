@@ -20,6 +20,7 @@ interface AgentStrings {
     fun mcpCallFailed(message: String?): String
     fun mcpCallFailedSummary(): String
     fun mcpNotReady(): String
+    fun mcpToolChanged(): String
 
     // File tools
     fun fileBinary(path: String): String
@@ -82,6 +83,7 @@ interface AgentStrings {
         override fun mcpCallFailed(message: String?) = "MCP 工具调用失败：${message.orEmpty()}"
         override fun mcpCallFailedSummary() = "MCP 调用失败"
         override fun mcpNotReady() = "MCP 服务器不存在或已禁用。"
+        override fun mcpToolChanged() = "MCP 连接或工具已更新。请确认服务器已连接，再发起新请求。"
 
         override fun fileBinary(path: String) = "无法读取二进制文件：$path"
         override fun fileRange(path: String, total: Int, offset: Int) =

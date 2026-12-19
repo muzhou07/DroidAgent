@@ -53,6 +53,7 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalDrawerSheet
@@ -75,6 +76,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -251,6 +254,8 @@ fun SessionDrawer(
                                     SessionRow(
                                         session = session,
                                         selected = session.id == state.session?.id,
+                                        running = session.id in state.runningSessionIds,
+                                        unreadCompletion = session.id in state.unreadCompletedSessionIds,
                                         onClick = {
                                             onSelectSession(session.id)
                                             onClose()
@@ -504,6 +509,8 @@ private fun WorkspaceRow(
 private fun SessionRow(
     session: Session,
     selected: Boolean,
+    running: Boolean,
+    unreadCompletion: Boolean,
     onClick: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
@@ -526,6 +533,26 @@ private fun SessionRow(
                 .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (running || unreadCompletion) {
+                val description = stringResource(
+                    if (running) R.string.drawer_session_running else R.string.drawer_session_unread_completion,
+                )
+                Box(
+                    modifier = Modifier.size(11.dp).semantics { contentDescription = description },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (running) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(11.dp),
+                            color = colors.brand,
+                            strokeWidth = 1.5.dp,
+                        )
+                    } else {
+                        Box(Modifier.size(7.dp).background(colors.brand, CircleShape))
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+            }
             Text(
                 text = if (isDefaultSessionTitle(session.title, defaultTitle)) defaultTitle
                 else session.title,

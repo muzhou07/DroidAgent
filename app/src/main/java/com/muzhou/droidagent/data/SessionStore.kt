@@ -1,6 +1,7 @@
 package com.muzhou.droidagent.data
 
 import com.muzhou.droidagent.agent.AgentMode
+import com.muzhou.droidagent.agent.CommittedMessage
 
 import com.muzhou.droidagent.agent.ReasoningEffort
 import com.muzhou.droidagent.agent.llm.ChatMessage
@@ -58,7 +59,8 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
                 title TEXT NOT NULL,
                 workspace_id TEXT NOT NULL,
                 created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
+                updated_at INTEGER NOT NULL,
+                unread_completion INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
         )
@@ -128,6 +130,9 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
             if (oldVersion < 8) {
                 db.execSQL("ALTER TABLE subagent_profiles ADD COLUMN agent_mode TEXT")
             }
+        }
+        if (oldVersion < 9) {
+            db.execSQL("ALTER TABLE sessions ADD COLUMN unread_completion INTEGER NOT NULL DEFAULT 0")
         }
     }
 
@@ -214,6 +219,21 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
             }
         }
         result
+    }
+
+    fun listUnreadCompletedSessionIds(): Set<String> = synchronized(lock) {
+        readableDatabase.rawQuery("SELECT id FROM sessions WHERE unread_completion = 1", null).use { cursor ->
+            buildSet {
+                while (cursor.moveToNext()) add(cursor.getString(0))
+            }
+        }
+    }
+
+    fun setUnreadCompletion(sessionId: String, unread: Boolean) = synchronized(lock) {
+        writableDatabase.execSQL(
+            "UPDATE sessions SET unread_completion = ? WHERE id = ?",
+            arrayOf(if (unread) 1 else 0, sessionId),
+        )
     }
 
     fun deleteEmptyDrafts(defaultTitles: Collection<String>) = synchronized(lock) {
@@ -422,42 +442,82 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val seq = db.rawQuery(
-                "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE session_id = ?",
-                arrayOf(sessionId),
-            ).use { cursor ->
-                if (cursor.moveToFirst()) cursor.getInt(0) else 1
-            }
-            db.insertOrThrow(
-                "messages",
-                null,
-                ContentValues().apply {
-                    put("id", id)
-                    put("session_id", sessionId)
-                    put("seq", seq)
-                    put("role", message.role)
-                    put("raw", AgentJson.json.encodeToString(ChatMessage.serializer(), message))
-                    put("search_text", searchText(message))
-                    put("created_at", createdAt)
-                    put(
-                        "usage",
-                        usage?.let { AgentJson.json.encodeToString(Usage.serializer(), it) },
-                    )
-                    put("elapsed_ms", elapsedMs)
-                    put("first_token_ms", firstTokenMs)
-                },
-            )
-            db.update(
-                "sessions",
-                ContentValues().apply { put("updated_at", System.currentTimeMillis()) },
-                "id = ?",
-                arrayOf(sessionId),
-            )
+            val stored = insertMessage(db, sessionId, message, id, createdAt, usage, elapsedMs, firstTokenMs)
             db.setTransactionSuccessful()
-            StoredMessage(id, sessionId, seq, message, createdAt, usage, elapsedMs, firstTokenMs)
+            stored
         } finally {
             db.endTransaction()
         }
+    }
+
+    /** Replacing the old answer and writing the new one succeed or roll back together. */
+    internal fun replaceRegeneratedReply(
+        sessionId: String,
+        userSeq: Int,
+        originalTailSeq: Int,
+        reply: CommittedMessage,
+    ) = synchronized(lock) {
+        require(reply.message.role == "assistant" && reply.message.toolCalls.isNullOrEmpty())
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(
+                "messages",
+                "session_id = ? AND seq > ? AND seq <= ?",
+                arrayOf(sessionId, userSeq.toString(), originalTailSeq.toString()),
+            )
+            insertMessage(
+                db, sessionId, reply.message, "db_${reply.id}", System.currentTimeMillis(),
+                reply.usage, reply.elapsedMs, reply.firstTokenMs,
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun insertMessage(
+        db: SQLiteDatabase,
+        sessionId: String,
+        message: ChatMessage,
+        id: String,
+        createdAt: Long,
+        usage: Usage?,
+        elapsedMs: Long,
+        firstTokenMs: Long,
+    ): StoredMessage {
+        val seq = db.rawQuery(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE session_id = ?",
+            arrayOf(sessionId),
+        ).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getInt(0) else 1
+        }
+        db.insertOrThrow(
+            "messages",
+            null,
+            ContentValues().apply {
+                put("id", id)
+                put("session_id", sessionId)
+                put("seq", seq)
+                put("role", message.role)
+                put("raw", AgentJson.json.encodeToString(ChatMessage.serializer(), message))
+                put("search_text", searchText(message))
+                put("created_at", createdAt)
+                put(
+                    "usage",
+                    usage?.let { AgentJson.json.encodeToString(Usage.serializer(), it) },
+                )
+                put("elapsed_ms", elapsedMs)
+                put("first_token_ms", firstTokenMs)
+            },
+        )
+        db.update(
+            "sessions",
+            ContentValues().apply { put("updated_at", System.currentTimeMillis()) },
+            "id = ?",
+            arrayOf(sessionId),
+        )
+        return StoredMessage(id, sessionId, seq, message, createdAt, usage, elapsedMs, firstTokenMs)
     }
 
     fun appendNote(
@@ -515,11 +575,6 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
         ).use { cursor ->
             if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getInt(0) else null
         }
-    }
-
-    fun deleteMessagesAfterSeq(sessionId: String, seq: Int) = synchronized(lock) {
-        writableDatabase.delete("messages", "session_id = ? AND seq > ?", arrayOf(sessionId, seq.toString()))
-        Unit
     }
 
     fun deleteMessagesFromSeq(sessionId: String, seq: Int) = synchronized(lock) {
@@ -817,6 +872,6 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
 
     companion object {
         private const val DB_NAME = "droidagent.db"
-        private const val DB_VERSION = 8
+        private const val DB_VERSION = 9
     }
 }

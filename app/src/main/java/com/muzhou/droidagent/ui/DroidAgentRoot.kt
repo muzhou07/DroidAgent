@@ -181,10 +181,12 @@ fun DroidAgentRoot(container: AppContainer) {
                         onNewSession = { chatViewModel.newSession() },
                         onOpenFiles = { navController.navigate("files") },
                         onOpenTerminal = { navController.navigate("terminal") },
-                        onSend = { text, attachments -> chatViewModel.send(text, attachments) },
-                        onStop = { chatViewModel.stop() },
-                        onApprove = { decision -> chatViewModel.resolveApproval(decision) },
-                        onRegenerate = { chatViewModel.regenerate() },
+                        onSend = { text, attachments ->
+                            state.session?.id?.let { chatViewModel.send(it, text, attachments) } ?: false
+                        },
+                        onStop = { state.session?.id?.let(chatViewModel::stop) },
+                        onApprove = chatViewModel::resolveApproval,
+                        onRegenerate = chatViewModel::regenerate,
                         onReasoningEffortChange = { chatViewModel.setReasoningEffort(it) },
                         onAgentModeChange = { chatViewModel.setAgentMode(it) },
                         onModelChange = { providerId, model ->

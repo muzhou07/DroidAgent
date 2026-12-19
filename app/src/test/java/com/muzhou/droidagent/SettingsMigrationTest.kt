@@ -1,12 +1,27 @@
 package com.muzhou.droidagent
 
 import com.muzhou.droidagent.data.ModelProvider
+import com.muzhou.droidagent.agent.llm.LlmApi
+import com.muzhou.droidagent.agent.util.AgentJson
 import com.muzhou.droidagent.data.migrateProviders
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsMigrationTest {
+    @Test
+    fun existingProviderDefaultsToChatCompletionsAndNewProtocolRoundTrips() {
+        val json = AgentJson.json
+        val old = json.decodeFromString(
+            ModelProvider.serializer(),
+            """{"id":"old","name":"Old provider","baseUrl":"https://fixture.invalid/v1","models":["model"]}""",
+        )
+        assertEquals(LlmApi.OPENAI_CHAT, old.api)
+        val updated = old.copy(api = LlmApi.GEMINI)
+        val raw = json.encodeToString(ModelProvider.serializer(), updated)
+        assertEquals(updated, json.decodeFromString(ModelProvider.serializer(), raw))
+    }
+
     @Test
     fun freshInstallDoesNotCreatePhantomProvider() {
         val providers = migrateProviders(

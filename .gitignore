@@ -45,6 +45,7 @@ release-key-backup/
 .kotlin/
 references/
 refs/
+/notes/
 
 # IDE output for JVM modules
 bin/

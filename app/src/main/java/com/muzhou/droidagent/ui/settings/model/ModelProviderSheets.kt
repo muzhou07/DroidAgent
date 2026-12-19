@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Visibility
@@ -48,12 +49,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.muzhou.droidagent.R
 import com.muzhou.droidagent.agent.llm.ModelCatalog
+import com.muzhou.droidagent.agent.llm.LlmApi
 import com.muzhou.droidagent.agent.llm.normalizeBaseUrl
 import com.muzhou.droidagent.data.ModelProvider
 import com.muzhou.droidagent.ui.components.MiuixTextField
+import com.muzhou.droidagent.ui.components.MiuixDropdownMenu
+import com.muzhou.droidagent.ui.components.MiuixMenuItem
+import com.muzhou.droidagent.ui.components.MiuixMenuPlacement
 import com.muzhou.droidagent.ui.components.MiuixWindowDialog
 import com.muzhou.droidagent.ui.theme.DsTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -177,6 +183,40 @@ private fun ModelModeRow(label: String, selected: Boolean, onClick: () -> Unit) 
     }
 }
 
+@Composable
+internal fun ProviderApiSelector(api: LlmApi, onSelect: (LlmApi) -> Unit) {
+    val colors = DsTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().clickable { expanded = true }.padding(horizontal = 8.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(stringResource(R.string.provider_api_type), fontSize = 13.sp, color = colors.textPrimary)
+            Spacer(Modifier.weight(1f))
+            Text(api.label, fontSize = 12.sp, color = colors.textSecondary, maxLines = 1)
+            Spacer(Modifier.width(5.dp))
+            Icon(Icons.Outlined.ExpandMore, contentDescription = null, tint = colors.textTertiary, modifier = Modifier.size(15.dp))
+        }
+        MiuixDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            placement = MiuixMenuPlacement.BELOW_END,
+        ) {
+            LlmApi.entries.forEach { option ->
+                MiuixMenuItem(
+                    text = option.label,
+                    selected = api == option,
+                    onClick = {
+                        expanded = false
+                        onSelect(option)
+                    },
+                )
+            }
+        }
+    }
+}
+
 /** 新建或编辑一个提供商，窗口式弹窗，与 MIT 弹窗一致。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -192,6 +232,7 @@ fun ProviderEditorDialog(
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(initial?.name.orEmpty()) }
     var baseUrl by remember { mutableStateOf(initial?.baseUrl.orEmpty()) }
+    var api by remember { mutableStateOf(initial?.api ?: LlmApi.OPENAI_CHAT) }
     var apiKey by remember { mutableStateOf(initial?.apiKey.orEmpty()) }
     var models by remember { mutableStateOf(initial?.models.orEmpty()) }
     var newModel by remember { mutableStateOf("") }
@@ -208,13 +249,15 @@ fun ProviderEditorDialog(
         fetchMessage = null
         val url = baseUrl
         val key = apiKey
+        val protocol = api
         scope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) {
-                    ModelCatalog.fetchModels(url, key, extraHeaders)
+                    ModelCatalog.fetchModels(url, key, extraHeaders, protocol)
                 }
             }
             fetching = false
+            if (url != baseUrl || key != apiKey || protocol != api) return@launch
             result.onSuccess { fetched ->
                 if (fetched.isNotEmpty()) {
                     models = (models + fetched).distinct().sorted()
@@ -226,6 +269,7 @@ fun ProviderEditorDialog(
                     context.getString(R.string.provider_fetched_count, fetched.size)
                 }
             }.onFailure { error ->
+                if (error is CancellationException) throw error
                 fetchFailed = true
                 fetchMessage = context.getString(
                     R.string.provider_fetch_failed,
@@ -252,6 +296,7 @@ fun ProviderEditorDialog(
                     apiKey = apiKey.trim(),
                     models = models,
                     enabled = initial?.enabled ?: true,
+                    api = api,
                 ),
             )
             onDismissRequest()
@@ -274,11 +319,16 @@ fun ProviderEditorDialog(
                 modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
             )
         }
+        ProviderApiSelector(api) {
+            api = it
+            fetchMessage = null
+            fetchFailed = false
+        }
         MiuixTextField(
             value = baseUrl,
             onValueChange = { baseUrl = it },
             label = stringResource(R.string.base_url),
-            placeholder = "https://api.deepseek.com/v1",
+            placeholder = api.defaultBaseUrl,
         )
         MiuixTextField(
             value = apiKey,

@@ -11,6 +11,7 @@ import com.muzhou.droidagent.data.AppSettings
 import com.muzhou.droidagent.data.activeSubagentProfiles
 import com.muzhou.droidagent.data.boundSubagentConfig
 import com.muzhou.droidagent.data.ModelProvider
+import com.muzhou.droidagent.agent.llm.LlmApi
 import com.muzhou.droidagent.data.SubagentBindingStatus
 import com.muzhou.droidagent.data.SubagentProfile
 import com.muzhou.droidagent.data.resolveSubagentBinding
@@ -68,6 +69,7 @@ class SubagentBindingTest {
                 name = "Review",
                 baseUrl = "https://review.example/v1",
                 models = listOf("review-model"),
+                api = LlmApi.ANTHROPIC_MESSAGES,
             ),
             ModelProvider(
                 id = "disabled",
@@ -96,6 +98,8 @@ class SubagentBindingTest {
         val child = app.boundSubagentConfig(review, parent)
         assertTrue(child.extraHeaders.isEmpty())
         assertEquals("review-model", child.model)
+        assertEquals(LlmApi.ANTHROPIC_MESSAGES, child.api)
+        assertEquals("review", child.providerId)
         assertEquals("https://review.example/v1", child.baseUrl)
         val main = app.resolveSubagentBinding(profile("main", "main-model"))
         assertEquals(headers, app.boundSubagentConfig(main, child).extraHeaders)

@@ -42,6 +42,7 @@ class AndroidAgentStrings(private val context: Context) : AgentStrings {
     override fun mcpCallFailedSummary() = text(R.string.kernel_mcp_failed_summary)
 
     override fun mcpNotReady() = text(R.string.kernel_mcp_not_ready)
+    override fun mcpToolChanged() = text(R.string.kernel_mcp_tool_changed)
 
     override fun fileBinary(path: String) = text(R.string.kernel_file_binary, path)
 

@@ -71,7 +71,7 @@ class WebFetchTool : AgentTool {
 class TodoWriteTool : AgentTool {
     override val name = "todo_write"
     override val description =
-        "Update the current todo list. Use it to plan multi-step tasks and track progress. Pass the complete latest list; it replaces the previous one."
+        "For tasks with two or more steps, call this first and again after each step or plan change. Pass the complete latest list, which replaces the previous one."
     override val parameters = Schemas.objectSchema(
         mapOf("items" to Schemas.array("Todo list", Schemas.todoItem())),
         required = listOf("items"),

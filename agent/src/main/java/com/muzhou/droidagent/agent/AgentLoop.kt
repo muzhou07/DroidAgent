@@ -4,11 +4,13 @@ import com.muzhou.droidagent.agent.history.HistorySanitizer
 import com.muzhou.droidagent.agent.llm.ChatMessage
 import com.muzhou.droidagent.agent.llm.LlmEvent
 import com.muzhou.droidagent.agent.llm.LlmClient
+import com.muzhou.droidagent.agent.llm.NativeContinuation
 import com.muzhou.droidagent.agent.llm.ToolCall
 import com.muzhou.droidagent.agent.llm.FunctionCall
 import com.muzhou.droidagent.agent.llm.Usage
 import com.muzhou.droidagent.agent.tool.ApprovalDecision
 import com.muzhou.droidagent.agent.tool.ApprovalRequest
+import com.muzhou.droidagent.agent.tool.TaskTool
 import com.muzhou.droidagent.agent.tool.ToolContext
 import com.muzhou.droidagent.agent.tool.ToolPolicy
 import com.muzhou.droidagent.agent.tool.ToolRegistry
@@ -124,6 +126,7 @@ class AgentLoop(
             val accumulator = ToolCallAccumulator()
             var streamError: String? = null
             var usage: Usage? = null
+            var nativeContinuation: NativeContinuation? = null
             var firstTokenMs = 0L
             val roundStart = System.currentTimeMillis()
             try {
@@ -149,6 +152,7 @@ class AgentLoop(
                         }
                         is LlmEvent.ToolDelta -> accumulator.accept(event)
                         is LlmEvent.Used -> usage = event.usage
+                        is LlmEvent.Continuation -> nativeContinuation = event.value
                         is LlmEvent.Finished -> Unit
                     }
                 }
@@ -194,6 +198,7 @@ class AgentLoop(
                 text = text.toString(),
                 reasoning = reasoning.toString().takeIf { it.isNotBlank() },
                 toolCalls = if (streamError != null) null else toolCalls,
+                nativeContinuation = if (streamError == null) nativeContinuation else null,
             )
             history.add(assistant)
             withContext(NonCancellable) {
@@ -304,7 +309,9 @@ class AgentLoop(
             return ToolResult(reason, isError = true)
         }
         if (tool.mutating && toolContext.settings.permissionMode == PermissionMode.ASK) {
-            if (tool.name !in toolContext.session.allowedTools) {
+            val approvals = toolContext.session.toolApprovals
+            val identity = tool.approvalIdentity(toolContext)
+            if (!approvals.allows(tool.name, identity)) {
                 val preview = runCatching { tool.approvalPreview(args, toolContext) }
                     .getOrElse {
                         com.muzhou.droidagent.agent.tool.ApprovalPreview(
@@ -318,21 +325,29 @@ class AgentLoop(
                         title = preview.title,
                         detail = preview.detail,
                         diff = preview.diff,
+                        isSubagent = toolContext.session.depth > 0,
                     ),
                 )
+                currentCoroutineContext().ensureActive()
                 when (decision) {
                     ApprovalDecision.DENY -> return ToolResult(
                         toolContext.settings.strings.approvalDenied(tool.name),
                         isError = true,
                     )
-                    ApprovalDecision.ALLOW_SESSION -> toolContext.session.allowedTools.add(tool.name)
+                    ApprovalDecision.ALLOW_SESSION -> approvals.allow(tool.name, identity)
                     ApprovalDecision.ALLOW_ONCE -> Unit
                 }
             }
         }
         return try {
-            withTimeout(600_000) { tool.execute(args, toolContext) }
+            // A subagent runs its own loop with individually bounded requests and tools.
+            if (tool is TaskTool) {
+                tool.execute(args, toolContext)
+            } else {
+                withTimeout(600_000) { tool.execute(args, toolContext) }
+            }
         } catch (timeout: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
             ToolResult(toolContext.settings.strings.toolTimeout(tool.name), isError = true)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -353,6 +368,7 @@ class AgentLoop(
         projectRules = projectRules,
         mcpSummary = toolContext.mcp?.summary() ?: emptyList(),
         depth = toolContext.session.depth,
+        todoWriteAvailable = registry.find("todo_write") != null,
     )
 
     private suspend fun readProjectRules(): String? {

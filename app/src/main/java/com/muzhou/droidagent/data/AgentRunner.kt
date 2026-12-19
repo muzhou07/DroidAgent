@@ -33,6 +33,7 @@ import com.muzhou.droidagent.agent.tool.SubAgentResult
 import com.muzhou.droidagent.agent.tool.SubagentTarget
 import com.muzhou.droidagent.agent.tool.TaskTool
 import com.muzhou.droidagent.agent.tool.TodoWriteTool
+import com.muzhou.droidagent.agent.tool.ToolApprovals
 import com.muzhou.droidagent.agent.tool.ToolContext
 import com.muzhou.droidagent.agent.tool.ToolPolicy
 import com.muzhou.droidagent.agent.tool.ToolRegistry
@@ -43,6 +44,8 @@ import com.muzhou.droidagent.agent.web.WebTools
 import com.muzhou.droidagent.agent.workspace.Workspace
 import com.muzhou.droidagent.data.workspace.WorkspaceFactory
 import android.content.Context
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class AgentRunner(
     private val context: Context,
@@ -51,6 +54,12 @@ class AgentRunner(
     private val client: LlmClient,
     private val jobs: com.muzhou.droidagent.agent.shell.ShellJobManager,
 ) {
+    private val approvalsBySession = ConcurrentHashMap<String, ToolApprovals>()
+
+    fun forgetSession(sessionId: String) {
+        approvalsBySession.remove(sessionId)
+    }
+
     private data class Prepared(
         val registry: ToolRegistry,
         val context: ToolContext,
@@ -66,13 +75,17 @@ class AgentRunner(
         approval: ApprovalHandler,
         onEvent: (AgentEvent) -> Unit,
         onMessage: suspend (CommittedMessage) -> Unit,
+        backgroundJobRunId: String? = null,
     ) {
         val prepared = prepare(
-            sessionId = sessionId,
+            session = AgentSessionContext(
+                sessionId,
+                toolApprovals = approvalsBySession.computeIfAbsent(sessionId) { ToolApprovals() },
+                backgroundJobRunId = backgroundJobRunId,
+            ),
             workspace = workspace,
             settings = settings,
             subagentProfiles = subagentProfiles,
-            depth = 0,
             approval = approval,
             events = onEvent,
         )
@@ -94,11 +107,10 @@ class AgentRunner(
         history: List<ChatMessage>,
     ): AgentEvent.ContextStats {
         val prepared = prepare(
-            sessionId = sessionId,
+            session = AgentSessionContext(sessionId),
             workspace = workspace,
             settings = settings,
             subagentProfiles = subagentProfiles,
-            depth = 0,
             approval = ApprovalHandler { ApprovalDecision.ALLOW_ONCE },
             events = {},
         )
@@ -110,6 +122,7 @@ class AgentRunner(
             projectRules = null,
             mcpSummary = mcp.summary(),
             depth = 0,
+            todoWriteAvailable = prepared.registry.find("todo_write") != null,
         )
         val systemTokens = TokenEstimator.estimateText(system)
         val toolTokens = prepared.registry.all().sumOf { tool ->
@@ -128,11 +141,10 @@ class AgentRunner(
     }
 
     private fun prepare(
-        sessionId: String,
+        session: AgentSessionContext,
         workspace: Workspace,
         settings: AppSettings,
         subagentProfiles: List<SubagentProfile>,
-        depth: Int,
         approval: ApprovalHandler,
         events: (AgentEvent) -> Unit,
         subagentRuntime: SubagentRuntime? = null,
@@ -147,7 +159,6 @@ class AgentRunner(
             agentSettings.permissionMode == PermissionMode.READ_ONLY
         val vfs = WorkspaceFactory.create(context, workspace)
         val shell = ShellProvider(context, settings.termuxEnabled).forWorkspace(workspace)
-        val session = AgentSessionContext(sessionId, depth)
         val activeProfiles = settings.activeSubagentProfiles(subagentProfiles)
         val tools = buildList {
             add(ReadFileTool())
@@ -164,7 +175,7 @@ class AgentRunner(
             add(WebSearchTool())
             add(WebFetchTool())
             add(TodoWriteTool())
-            if (depth < 2) {
+            if (session.depth < 2) {
                 add(
                     TaskTool(
                         targets = activeProfiles.map { SubagentTarget(it.name, it.description) },
@@ -203,6 +214,8 @@ class AgentRunner(
             events = events,
             subAgentRunner = { request ->
                 runSubAgent(
+                    backgroundJobOwnerId = session.backgroundJobOwnerId,
+                    backgroundJobRunId = session.backgroundJobRunId,
                     workspace = workspace,
                     settings = settings,
                     parentSettings = agentSettings,
@@ -216,6 +229,8 @@ class AgentRunner(
     }
 
     private suspend fun runSubAgent(
+        backgroundJobOwnerId: String,
+        backgroundJobRunId: String?,
         workspace: Workspace,
         settings: AppSettings,
         parentSettings: com.muzhou.droidagent.agent.AgentSettings,
@@ -228,11 +243,15 @@ class AgentRunner(
         var totalTokens = 0
         val runtime = settings.resolveSubagentRuntime(parentSettings, subagentProfiles, request)
         val prepared = prepare(
-            sessionId = "sub_" + java.util.UUID.randomUUID().toString().take(8),
+            session = AgentSessionContext(
+                sessionId = "sub_" + UUID.randomUUID().toString().take(8),
+                depth = request.depth,
+                backgroundJobOwnerId = backgroundJobOwnerId,
+                backgroundJobRunId = backgroundJobRunId,
+            ),
             workspace = workspace,
             settings = settings,
             subagentProfiles = subagentProfiles,
-            depth = request.depth,
             approval = approval,
             subagentRuntime = runtime,
             events = { event ->

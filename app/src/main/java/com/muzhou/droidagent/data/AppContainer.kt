@@ -1,6 +1,6 @@
 package com.muzhou.droidagent.data
 
-import com.muzhou.droidagent.agent.llm.OpenAiClient
+import com.muzhou.droidagent.agent.llm.ProviderLlmClient
 import com.muzhou.droidagent.agent.mcp.McpManager
 import com.muzhou.droidagent.agent.web.WebTools
 import com.muzhou.droidagent.data.web.WebViewBrowser
@@ -18,15 +18,13 @@ class AppContainer(context: Context) {
 
     val db = SessionStore(appContext)
     val settings = SettingsRepository(appContext, appScope)
-    val client = OpenAiClient()
+    val client = ProviderLlmClient()
     val web = WebTools(browser = WebViewBrowser(appContext))
     val mcp = McpManager()
     val jobs = com.muzhou.droidagent.agent.shell.ShellJobManager(
         appContext.cacheDir,
         appScope,
-    ) { pid ->
-        runCatching { android.os.Process.sendSignal(pid.toInt(), 9) }
-    }
+    )
     val runner = AgentRunner(appContext, mcp, web, client, jobs)
 
     init {

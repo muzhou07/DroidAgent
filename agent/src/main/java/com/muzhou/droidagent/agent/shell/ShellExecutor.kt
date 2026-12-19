@@ -24,8 +24,9 @@ interface ShellExecutor {
     val available: Boolean
     val backendName: String
 
-    /** 后台任务日志/pid 应存放的共享目录；null 表示使用应用私有缓存。 */
+    /** 后台任务日志应存放的共享目录；null 表示使用应用私有缓存。 */
     val jobRoot: File? get() = null
 
+    /** Cancellation stops the active command and its child processes. */
     suspend fun run(command: String, timeoutMs: Long = 120_000): ShellResult
 }

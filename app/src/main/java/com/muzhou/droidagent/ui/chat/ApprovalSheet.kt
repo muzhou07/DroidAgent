@@ -49,13 +49,14 @@ import com.muzhou.droidagent.ui.safeBottomPadding
 fun ApprovalSheet(
     request: ApprovalRequest,
     onDecision: (ApprovalDecision) -> Unit,
+    onDismissRequest: () -> Unit,
 ) {
     val colors = DsTheme.colors
-    var alwaysAllow by remember(request.toolName) { mutableStateOf(false) }
+    var alwaysAllow by remember(request) { mutableStateOf(false) }
     val sheetHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
-        onDismissRequest = { onDecision(ApprovalDecision.DENY) },
+        onDismissRequest = onDismissRequest,
         sheetState = sheetState,
         containerColor = colors.background,
         contentColor = colors.textPrimary,
@@ -136,7 +137,10 @@ fun ApprovalSheet(
             ) {
                 Checkbox(checked = alwaysAllow, onCheckedChange = { alwaysAllow = it })
                 Text(
-                    text = stringResource(R.string.chat_approval_allow_session),
+                    text = stringResource(
+                        if (request.isSubagent) R.string.chat_approval_allow_subagent_run
+                        else R.string.chat_approval_allow_session,
+                    ),
                     fontSize = 11.sp,
                     color = colors.textSecondary,
                 )

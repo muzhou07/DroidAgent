@@ -61,6 +61,8 @@ data class McpServerState(
     val connected: Boolean = false,
     val tools: List<McpToolInfo> = emptyList(),
     val error: String? = null,
-)
+) {
+    internal val approvalVersion = Any()
+}
 
 class McpException(message: String) : Exception(message)

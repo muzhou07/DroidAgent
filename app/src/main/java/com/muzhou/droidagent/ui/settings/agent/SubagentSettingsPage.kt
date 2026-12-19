@@ -60,7 +60,6 @@ import com.muzhou.droidagent.ui.components.MiuixDropdownMenu
 import com.muzhou.droidagent.ui.components.MiuixMenuItem
 import com.muzhou.droidagent.ui.components.MiuixMenuPlacement
 import com.muzhou.droidagent.ui.safeBottomPadding
-import com.muzhou.droidagent.ui.settings.components.AnimatedSettingsDetails
 import com.muzhou.droidagent.ui.settings.components.SectionLabel
 import com.muzhou.droidagent.ui.settings.components.SettingsField
 import com.muzhou.droidagent.ui.settings.components.SettingsGroup
@@ -379,16 +378,6 @@ private fun ColumnScope.SubagentRunSettings(
                 }
             }
         }
-    }
-
-    AnimatedSettingsDetails(visible = choose || binding.status == SubagentBindingStatus.AVAILABLE, label = "subagentProviderNotice") {
-        Text(
-            stringResource(R.string.subagent_model_data_notice),
-            fontSize = 11.sp,
-            lineHeight = 16.sp,
-            color = colors.warning,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-        )
     }
 
     if (showModelPicker) {

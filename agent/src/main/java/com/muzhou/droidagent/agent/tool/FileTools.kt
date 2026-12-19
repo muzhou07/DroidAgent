@@ -402,6 +402,8 @@ class ShellTool : AgentTool {
     )
     override val mutating = true
 
+    override fun approvalIdentity(ctx: ToolContext): Any = ctx.shell?.backendName.orEmpty()
+
     override fun summarize(arguments: JsonObject): String = buildString {
         append("Run ").append(arguments.optionalString("command").orEmpty().take(60))
         if (arguments.boolArg("run_in_background", false)) append(" (background)")
@@ -425,7 +427,7 @@ class ShellTool : AgentTool {
         if (arguments.boolArg("run_in_background", false)) {
             val manager = ctx.jobs
                 ?: return ToolResult(strings.jobsUnavailable(), isError = true)
-            val job = manager.start(ctx.session.sessionId, command, shell)
+            val job = manager.start(ctx.session.backgroundJobOwnerId, command, shell, ctx.session.backgroundJobRunId)
             return ToolResult(
                 buildString {
                     append(strings.jobStarted(job.id, shell.backendName))

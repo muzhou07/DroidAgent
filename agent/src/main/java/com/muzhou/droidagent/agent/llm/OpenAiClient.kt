@@ -2,11 +2,10 @@ package com.muzhou.droidagent.agent.llm
 
 import com.muzhou.droidagent.agent.util.AgentJson
 import com.muzhou.droidagent.agent.util.truncateTail
-import kotlinx.coroutines.CancellationException
+import com.muzhou.droidagent.agent.util.useCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -29,6 +28,7 @@ sealed interface LlmEvent {
     ) : LlmEvent
     data class Finished(val reason: String?) : LlmEvent
     data class Used(val usage: Usage) : LlmEvent
+    data class Continuation(val value: NativeContinuation) : LlmEvent
 }
 
 class LlmException(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -84,7 +84,7 @@ class OpenAiClient(
     ) {
         val body = ChatRequest(
             model = config.model,
-            messages = messages.withoutReasoning(),
+            messages = messages.forChatCompletions(),
             stream = true,
             temperature = config.temperature,
             maxTokens = config.maxTokens,
@@ -95,112 +95,99 @@ class OpenAiClient(
         )
         val request = buildRequest(config, body)
         val call = clientFor(config).newCall(request)
-        val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
-        try {
-            val response = call.execute()
-            response.use { resp ->
-                if (!resp.isSuccessful) {
-                    throw LlmException(
-                        httpErrorMessage(resp.code, resp.peekBody(16_384).string()),
-                    )
-                }
-                val contentType = resp.header("Content-Type").orEmpty().lowercase()
-                val source = resp.body?.source() ?: throw LlmException("Response body is empty")
-                if (contentType.contains("application/json") && !contentType.contains("event-stream")) {
-                    val length = resp.body?.contentLength() ?: -1L
-                    if (length > MAX_RESPONSE_BYTES) {
-                        throw LlmException("Response is too large (${length} bytes)")
-                    }
-                    val text = resp.peekBody(MAX_RESPONSE_BYTES).string()
-                    if (text.length.toLong() >= MAX_RESPONSE_BYTES) {
-                        throw LlmException("Response is too large")
-                    }
-                    emitFullCompletion(text, onEvent)
-                    return@use
-                }
-                var dataBuffer = StringBuilder()
-                var sawDone = false
-                var finishReason: String? = null
-
-                suspend fun dispatch() {
-                    val raw = dataBuffer.toString().trim()
-                    dataBuffer = StringBuilder()
-                    if (raw.isEmpty()) return
-                    if (raw == "[DONE]") {
-                        sawDone = true
-                        return
-                    }
-                    val chunk = try {
-                        AgentJson.json.decodeFromString(ChatChunk.serializer(), raw)
-                    } catch (e: Exception) {
-                        // 非 JSON 心跳可以忽略；看起来像 JSON 却解析失败时必须暴露错误，
-                        // 否则会退化成“模型返回空内容”。
-                        if (raw.startsWith("{")) {
-                            throw LlmException(
-                                "Unable to parse stream chunk: ${truncateTail(raw, 400)}",
-                                e,
-                            )
-                        }
-                        return
-                    }
-                    chunk.error?.let { error ->
-                        throw LlmException(error.message ?: "API returned an error")
-                    }
-                    chunk.usage?.let { onEvent(LlmEvent.Used(it)) }
-                    for (choice in chunk.choices) {
-                        choice.delta.content?.takeIf { it.isNotEmpty() }?.let {
-                            onEvent(LlmEvent.Content(it))
-                        }
-                        (choice.delta.reasoningContent ?: choice.delta.reasoning)
-                            ?.takeIf { it.isNotEmpty() }
-                            ?.let { onEvent(LlmEvent.Reasoning(it)) }
-                        choice.delta.toolCalls?.forEach { delta ->
-                            onEvent(
-                                LlmEvent.ToolDelta(
-                                    index = delta.index,
-                                    id = delta.id,
-                                    name = delta.function?.name,
-                                    arguments = delta.function?.arguments,
-                                ),
-                            )
-                        }
-                        choice.finishReason?.let { finishReason = it }
-                    }
-                }
-
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val line = source.readUtf8Line() ?: break
-                    when {
-                        line.isEmpty() -> dispatch()
-                        line.startsWith("data:") -> {
-                            dataBuffer.append(line.removePrefix("data:").trimStart()).append('\n')
-                            if (dataBuffer.length > MAX_SSE_BUFFER) {
-                                throw LlmException("SSE chunk is too large")
-                            }
-                        }
-                        line.startsWith("event:") || line.startsWith(":") || line.startsWith("id:") -> Unit
-                        line.startsWith("{") -> {
-                            // NDJSON 服务通常一行一个 JSON，不会发送空行分隔。
-                            dataBuffer.append(line).append('\n')
-                            dispatch()
-                        }
-                        else -> Unit
-                    }
-                    if (sawDone) break
-                }
-                dispatch()
-                onEvent(LlmEvent.Finished(finishReason))
+        call.useCancellable { resp ->
+            if (!resp.isSuccessful) {
+                throw LlmException(
+                    httpErrorMessage(resp.code, resp.peekBody(16_384).string()),
+                )
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (e: LlmException) {
-            throw e
-        } catch (e: IOException) {
-            currentCoroutineContext().ensureActive()
-            throw e
-        } finally {
-            cancelHandle.dispose()
+            val contentType = resp.header("Content-Type").orEmpty().lowercase()
+            val source = resp.body?.source() ?: throw LlmException("Response body is empty")
+            if (contentType.contains("application/json") && !contentType.contains("event-stream")) {
+                val length = resp.body?.contentLength() ?: -1L
+                if (length > MAX_RESPONSE_BYTES) {
+                    throw LlmException("Response is too large (${length} bytes)")
+                }
+                val text = resp.peekBody(MAX_RESPONSE_BYTES).string()
+                if (text.length.toLong() >= MAX_RESPONSE_BYTES) {
+                    throw LlmException("Response is too large")
+                }
+                emitFullCompletion(text, onEvent)
+                return@useCancellable
+            }
+            var dataBuffer = StringBuilder()
+            var sawDone = false
+            var finishReason: String? = null
+
+            suspend fun dispatch() {
+                val raw = dataBuffer.toString().trim()
+                dataBuffer = StringBuilder()
+                if (raw.isEmpty()) return
+                if (raw == "[DONE]") {
+                    sawDone = true
+                    return
+                }
+                val chunk = try {
+                    AgentJson.json.decodeFromString(ChatChunk.serializer(), raw)
+                } catch (e: Exception) {
+                    // 非 JSON 心跳可以忽略；看起来像 JSON 却解析失败时必须暴露错误，
+                    // 否则会退化成“模型返回空内容”。
+                    if (raw.startsWith("{")) {
+                        throw LlmException(
+                            "Unable to parse stream chunk: ${truncateTail(raw, 400)}",
+                            e,
+                        )
+                    }
+                    return
+                }
+                chunk.error?.let { error ->
+                    throw LlmException(error.message ?: "API returned an error")
+                }
+                chunk.usage?.let { onEvent(LlmEvent.Used(it)) }
+                for (choice in chunk.choices) {
+                    choice.delta.content?.takeIf { it.isNotEmpty() }?.let {
+                        onEvent(LlmEvent.Content(it))
+                    }
+                    (choice.delta.reasoningContent ?: choice.delta.reasoning)
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { onEvent(LlmEvent.Reasoning(it)) }
+                    choice.delta.toolCalls?.forEach { delta ->
+                        onEvent(
+                            LlmEvent.ToolDelta(
+                                index = delta.index,
+                                id = delta.id,
+                                name = delta.function?.name,
+                                arguments = delta.function?.arguments,
+                            ),
+                        )
+                    }
+                    choice.finishReason?.let { finishReason = it }
+                }
+            }
+
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val line = source.readUtf8Line() ?: break
+                when {
+                    line.isEmpty() -> dispatch()
+                    line.startsWith("data:") -> {
+                        dataBuffer.append(line.removePrefix("data:").trimStart()).append('\n')
+                        if (dataBuffer.length > MAX_SSE_BUFFER) {
+                            throw LlmException("SSE chunk is too large")
+                        }
+                    }
+                    line.startsWith("event:") || line.startsWith(":") || line.startsWith("id:") -> Unit
+                    line.startsWith("{") -> {
+                        // NDJSON 服务通常一行一个 JSON，不会发送空行分隔。
+                        dataBuffer.append(line).append('\n')
+                        dispatch()
+                    }
+                    else -> Unit
+                }
+                if (sawDone) break
+            }
+            dispatch()
+            onEvent(LlmEvent.Finished(finishReason))
         }
     }
 
@@ -230,45 +217,33 @@ class OpenAiClient(
     ): String {
         val body = ChatRequest(
             model = config.model,
-            messages = messages.withoutReasoning(),
+            messages = messages.forChatCompletions(),
             stream = false,
             temperature = temperature,
             maxTokens = maxTokens,
         )
         val request = buildRequest(config, body)
         val call = clientFor(config).newCall(request)
-        val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
-        return try {
-            call.execute().use { resp ->
-                val length = resp.body?.contentLength() ?: -1L
-                if (length > MAX_RESPONSE_BYTES) {
-                    throw LlmException("Response is too large (${length} bytes)")
-                }
-                val text = resp.peekBody(MAX_RESPONSE_BYTES).string()
-                if (text.length.toLong() >= MAX_RESPONSE_BYTES) {
-                    throw LlmException("Response is too large")
-                }
-                if (!resp.isSuccessful) {
-                    throw LlmException(httpErrorMessage(resp.code, text))
-                }
-                val parsed = try {
-                    AgentJson.json.decodeFromString(CompletionResponse.serializer(), text)
-                } catch (e: Exception) {
-                    throw LlmException("Unable to parse API response: ${e.message}")
-                }
-                parsed.error?.let { throw LlmException(it.message ?: "API returned an error") }
-                parsed.choices.firstOrNull()?.message?.plainText()
-                    ?: throw LlmException("API returned no content")
+        return call.useCancellable { resp ->
+            val length = resp.body?.contentLength() ?: -1L
+            if (length > MAX_RESPONSE_BYTES) {
+                throw LlmException("Response is too large (${length} bytes)")
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (e: LlmException) {
-            throw e
-        } catch (e: IOException) {
-            currentCoroutineContext().ensureActive()
-            throw e
-        } finally {
-            cancelHandle.dispose()
+            val text = resp.peekBody(MAX_RESPONSE_BYTES).string()
+            if (text.length.toLong() >= MAX_RESPONSE_BYTES) {
+                throw LlmException("Response is too large")
+            }
+            if (!resp.isSuccessful) {
+                throw LlmException(httpErrorMessage(resp.code, text))
+            }
+            val parsed = try {
+                AgentJson.json.decodeFromString(CompletionResponse.serializer(), text)
+            } catch (e: Exception) {
+                throw LlmException("Unable to parse API response: ${e.message}")
+            }
+            parsed.error?.let { throw LlmException(it.message ?: "API returned an error") }
+            parsed.choices.firstOrNull()?.message?.plainText()
+                ?: throw LlmException("API returned no content")
         }
     }
 
@@ -364,6 +339,8 @@ class OpenAiClient(
     }
 }
 
-private fun List<ChatMessage>.withoutReasoning(): List<ChatMessage> =
-    if (none { it.reasoningContent != null }) this
-    else map { if (it.reasoningContent != null) it.copy(reasoningContent = null) else it }
+private fun List<ChatMessage>.forChatCompletions(): List<ChatMessage> = map {
+    if (it.reasoningContent != null || it.nativeContinuation != null) {
+        it.copy(reasoningContent = null, nativeContinuation = null)
+    } else it
+}

@@ -1,6 +1,8 @@
 package com.muzhou.droidagent.agent
 
 import com.muzhou.droidagent.agent.llm.LlmConfig
+import com.muzhou.droidagent.agent.llm.LlmApi
+import com.muzhou.droidagent.agent.tool.ToolApprovals
 import kotlinx.serialization.Serializable
 
 enum class PermissionMode { ASK, AUTO, READ_ONLY }
@@ -40,6 +42,8 @@ data class AgentSettings(
     val modelDisplayName: String = "",
     /** 子代理运行配置；主代理为 null。 */
     val subagentRuntime: SubagentRuntime? = null,
+    val api: LlmApi = LlmApi.OPENAI_CHAT,
+    val providerId: String? = null,
 ) {
     fun llmConfig(): LlmConfig = LlmConfig(
         baseUrl = baseUrl,
@@ -50,6 +54,8 @@ data class AgentSettings(
         maxTokens = maxTokens,
         extraHeaders = extraHeaders,
         timeoutSeconds = requestTimeoutSeconds,
+        api = api,
+        providerId = providerId,
     )
 
     /** 当前执行角色实际使用的请求配置；子代理优先使用其解析后的模型。 */
@@ -110,7 +116,9 @@ data class WorkspaceInfo(
 class AgentSessionContext(
     val sessionId: String,
     val depth: Int = 0,
+    val backgroundJobOwnerId: String = sessionId,
+    val toolApprovals: ToolApprovals = ToolApprovals(),
+    val backgroundJobRunId: String? = null,
 ) {
-    val allowedTools: MutableSet<String> = mutableSetOf()
     val todos: MutableList<TodoItem> = mutableListOf()
 }

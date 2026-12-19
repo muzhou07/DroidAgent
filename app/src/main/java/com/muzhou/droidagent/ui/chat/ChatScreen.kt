@@ -48,7 +48,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,6 +73,8 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.key
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -109,6 +111,20 @@ import kotlinx.coroutines.withContext
 import com.muzhou.droidagent.ui.safeBottomPadding
 import com.muzhou.droidagent.ui.safeTopPadding
 
+private val ChatMessageSpacing = 16.dp
+private val ChatStepSpacing = 6.dp
+
+private fun ChatItem.spacingAfter(previous: ChatItem?) = when {
+    previous == null -> 0.dp
+    this is ChatItem.Assistant && previous is ChatItem.Assistant -> {
+        val startsWithCard = reasoning.isNotBlank() || (text.isBlank() && !streaming && toolCalls.isNotEmpty())
+        val endsWithCard = !previous.showsActions &&
+            (previous.toolCalls.isNotEmpty() || (previous.text.isBlank() && previous.reasoning.isNotBlank()))
+        if (startsWithCard && endsWithCard) ChatStepSpacing else ChatMessageSpacing
+    }
+    else -> ChatMessageSpacing
+}
+
 @Composable
 fun ChatScreen(
     state: ChatUiState,
@@ -116,10 +132,10 @@ fun ChatScreen(
     onNewSession: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenTerminal: () -> Unit,
-    onSend: (String, List<AttachmentInput>) -> Unit,
+    onSend: (String, List<AttachmentInput>) -> Boolean,
     onStop: () -> Unit,
-    onApprove: (com.muzhou.droidagent.agent.tool.ApprovalDecision) -> Unit,
-    onRegenerate: () -> Unit,
+    onApprove: (ChatApproval, com.muzhou.droidagent.agent.tool.ApprovalDecision) -> Unit,
+    onRegenerate: (String) -> Unit,
     onReasoningEffortChange: (ReasoningEffort) -> Unit,
     onAgentModeChange: (AgentMode) -> Unit,
     onModelChange: (providerId: String, model: String) -> Unit,
@@ -138,6 +154,8 @@ fun ChatScreen(
     val expandedReasoning = remember(state.session?.id) { mutableStateMapOf<String, Boolean>() }
     var roundUsage by remember { mutableStateOf<RoundUsageData?>(null) }
     var showSessionStats by remember { mutableStateOf(false) }
+    val approval = state.pendingApproval
+    var deferredApproval by remember(approval) { mutableStateOf(false) }
     var userAtBottom by remember { mutableStateOf(true) }
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
@@ -157,7 +175,7 @@ fun ChatScreen(
         is ChatItem.Assistant -> lastItem
         else -> state.items.lastOrNull { it is ChatItem.Assistant } as? ChatItem.Assistant
     }
-    val lastAssistantKey = lastAssistant?.key
+    val regenerationTargetKey = state.regenerationTargetKey()
     val streamSize = when (lastItem) {
         is ChatItem.Assistant -> lastItem.text.length + lastItem.reasoning.length +
             lastItem.toolCalls.sumOf { it.output.length }
@@ -366,55 +384,58 @@ fun ChatScreen(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        items(state.items, key = { it.key }) { item ->
-                            when (item) {
-                                is ChatItem.User -> UserMessage(item)
-                                is ChatItem.Assistant -> {
-                                    val reasoningExpanded = expandedReasoning[item.key]
-                                        ?: (item.key == autoReasoningKey)
-                                    AssistantMessage(
-                                        item = item,
-                                        isLast = item.key == lastAssistantKey,
-                                        shownUsage = turnUsage[item.key]?.usage,
-                                        shownElapsedMs = turnUsage[item.key]?.elapsedMs ?: 0L,
-                                        reasoningExpanded = reasoningExpanded,
-                                        onToggleReasoning = {
-                                            val current = expandedReasoning[item.key]
-                                                ?: (item.key == autoReasoningKey)
-                                            expandedReasoning[item.key] = !current
-                                        },
-                                        onRegenerate = {
-                                            if (state.settings.activeModelName().isBlank()) {
+                        itemsIndexed(state.items, key = { _, item -> item.key }) { index, item ->
+                            Column(Modifier.padding(top = item.spacingAfter(state.items.getOrNull(index - 1)))) {
+                                when (item) {
+                                    is ChatItem.User -> UserMessage(item)
+                                    is ChatItem.Assistant -> {
+                                        val reasoningExpanded = expandedReasoning[item.key]
+                                            ?: (item.key == autoReasoningKey)
+                                        AssistantMessage(
+                                            item = item,
+                                            showRegenerate = item.key == regenerationTargetKey,
+                                            shownUsage = turnUsage[item.key]?.usage,
+                                            shownElapsedMs = turnUsage[item.key]?.elapsedMs ?: 0L,
+                                            reasoningExpanded = reasoningExpanded,
+                                            onToggleReasoning = {
+                                                val current = expandedReasoning[item.key]
+                                                    ?: (item.key == autoReasoningKey)
+                                                expandedReasoning[item.key] = !current
+                                            },
+                                            onRegenerate = {
+                                                if (state.settings.activeModelName().isBlank()) {
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar(
+                                                            context.getString(R.string.model_unavailable_hint),
+                                                        )
+                                                    }
+                                                } else {
+                                                    onRegenerate(item.key)
+                                                }
+                                            },
+                                            onShowUsage = { usage, elapsed ->
+                                                roundUsage = RoundUsageData(usage, elapsed, modelLabel)
+                                            },
+                                            onCopy = { text ->
+                                                clipboard.setText(AnnotatedString(text))
                                                 scope.launch {
                                                     snackbarHostState.showSnackbar(
-                                                        context.getString(R.string.model_unavailable_hint),
+                                                        context.getString(R.string.chat_copied),
                                                     )
                                                 }
-                                            } else {
-                                                onRegenerate()
-                                            }
-                                        },
-                                        onShowUsage = { usage, elapsed ->
-                                            roundUsage = RoundUsageData(usage, elapsed, modelLabel)
-                                        },
-                                        onCopy = { text ->
-                                            clipboard.setText(AnnotatedString(text))
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar(
-                                                    context.getString(R.string.chat_copied),
-                                                )
-                                            }
-                                        },
-                                    )
+                                            },
+                                        )
+                                    }
+                                    is ChatItem.Note -> NoteRow(item)
                                 }
-                                is ChatItem.Note -> NoteRow(item)
                             }
                         }
                         state.error?.let { message ->
                             item(key = "state_error") {
-                                ErrorLine(message)
+                                Box(Modifier.padding(top = if (state.items.isEmpty()) 0.dp else ChatMessageSpacing)) {
+                                    ErrorLine(message)
+                                }
                             }
                         }
                     }
@@ -433,6 +454,11 @@ fun ChatScreen(
             if (state.todo.isNotEmpty()) {
                 TodoPanel(todos = state.todo)
             }
+            if (approval != null && deferredApproval) {
+                TextButton(onClick = { deferredApproval = false }) {
+                    Text(stringResource(R.string.chat_review_approval), color = colors.brand)
+                }
+            }
             Composer(
                 value = input,
                 onValueChange = { input = it },
@@ -447,8 +473,7 @@ fun ChatScreen(
                                 context.getString(R.string.model_unavailable_hint),
                             )
                         }
-                    } else if (input.isNotBlank() || attachments.isNotEmpty()) {
-                        onSend(input, attachments)
+                    } else if ((input.isNotBlank() || attachments.isNotEmpty()) && onSend(input, attachments)) {
                         input = ""
                         attachments = emptyList()
                     }
@@ -482,8 +507,14 @@ fun ChatScreen(
         )
     }
 
-    state.pendingApproval?.let { request ->
-        ApprovalSheet(request = request, onDecision = onApprove)
+    if (approval != null && !deferredApproval) {
+        key(approval) {
+            ApprovalSheet(
+                request = approval.request,
+                onDecision = { onApprove(approval, it) },
+                onDismissRequest = { deferredApproval = true },
+            )
+        }
     }
 
     roundUsage?.let { data ->
@@ -656,7 +687,7 @@ private fun AttachmentBadge(icon: androidx.compose.ui.graphics.vector.ImageVecto
 @Composable
 private fun AssistantMessage(
     item: ChatItem.Assistant,
-    isLast: Boolean,
+    showRegenerate: Boolean,
     shownUsage: Usage?,
     shownElapsedMs: Long,
     reasoningExpanded: Boolean,
@@ -673,7 +704,7 @@ private fun AssistantMessage(
                 expanded = reasoningExpanded,
                 onToggle = onToggleReasoning,
             )
-            if (item.text.isNotBlank()) Spacer(Modifier.size(6.dp))
+            if (item.text.isNotBlank()) Spacer(Modifier.size(ChatStepSpacing))
         }
         if (item.text.isNotBlank()) {
             SelectionContainer {
@@ -695,14 +726,15 @@ private fun AssistantMessage(
             }
         }
         if (item.toolCalls.isNotEmpty()) {
-            Spacer(Modifier.size(6.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (item.reasoning.isNotBlank() || item.text.isNotBlank() || item.streaming) {
+                Spacer(Modifier.size(ChatStepSpacing))
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(ChatStepSpacing)) {
                 item.toolCalls.forEach { call -> ToolCallCard(call) }
             }
         }
-        val actionsAllowed = !item.streaming && (item.toolCalls.isEmpty() || item.interrupted)
         AnimatedVisibility(
-            visible = actionsAllowed && (item.text.isNotBlank() || item.interrupted),
+            visible = item.showsActions,
             enter = fadeIn(tween(180)) + expandVertically(tween(180)),
             exit = fadeOut(tween(120)) + shrinkVertically(tween(120)),
         ) {
@@ -713,7 +745,7 @@ private fun AssistantMessage(
                 if (item.text.isNotBlank()) {
                     MessageAction(Icons.Outlined.ContentCopy, stringResource(R.string.chat_copy)) { onCopy(item.text) }
                 }
-                if (isLast) {
+                if (showRegenerate) {
                     MessageAction(Icons.Outlined.Refresh, stringResource(R.string.chat_regenerate), onRegenerate)
                 }
                 if (shownUsage != null || shownElapsedMs > 0) {

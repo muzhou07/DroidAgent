@@ -4,10 +4,10 @@ import com.muzhou.droidagent.agent.tool.ToolException
 import com.muzhou.droidagent.agent.util.AgentJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
+import com.muzhou.droidagent.agent.util.runCancellable
+import com.muzhou.droidagent.agent.util.useCancellable
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -163,9 +163,6 @@ class WebTools(
         var current = validateUrl(url)
         var redirects = 0
         var attempt = 0
-        var activeCall: okhttp3.Call? = null
-        val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { activeCall?.cancel() }
-        try {
         while (true) {
             val request = Request.Builder()
                 .url(current)
@@ -177,76 +174,74 @@ class WebTools(
                 .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
                 .header("Cache-Control", "no-cache")
                 .build()
-            val call = fetchClient.newCall(request)
-            activeCall = call
-            val response = try {
-                call.execute()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                if (attempt < MAX_ATTEMPTS - 1) {
-                    attempt++
-                    delay(300L * attempt)
-                    continue
-                }
-                throw ToolException("Page request failed: ${e.message.orEmpty()}")
-            }
-
-            if (response.code in 300..399) {
-                val location = response.header("Location")
-                response.close()
-                if (location.isNullOrBlank()) throw ToolException("Page redirect is missing a Location header")
-                if (++redirects > MAX_REDIRECTS) throw ToolException("Too many page redirects")
-                val next = current.resolve(location) ?: throw ToolException("Invalid redirect URL")
-                current = validateUrl(next.toString())
-                continue
-            }
-
-            if (!response.isSuccessful) {
-                val code = response.code
-                response.close()
-                if ((code == 403 || code == 429 || code >= 500) && attempt < MAX_ATTEMPTS - 1) {
-                    attempt++
-                    delay(if (code == 429 || code >= 500) 700L * attempt else 250L)
-                    continue
-                }
-                throw ToolException(
-                    when (code) {
-                        401, 403 -> "Page request failed: HTTP $code (the site may reject automated fetching)"
-                        429 -> "Page request failed: HTTP 429 (rate limited)"
-                        else -> "Page request failed: HTTP $code"
-                    },
-                )
-            }
-
-            response.use { resp ->
-                val contentType = resp.header("Content-Type").orEmpty()
-                val mime = contentType.substringBefore(';').trim().lowercase()
-                val charset = charsetName(
-                    Regex("charset=([^;]+)", RegexOption.IGNORE_CASE)
-                        .find(contentType)?.groupValues?.getOrNull(1)?.trim()?.trim('"'),
-                )
-                val bytes = resp.peekBody(MAX_BODY_BYTES).bytes()
-                val isHtml = mime.contains("html") || mime.contains("xml") || mime.isBlank() ||
-                    (mime == "application/octet-stream" && looksLikeHtml(bytes))
-                return@withContext if (isHtml) {
-                    extractHtml(bytes, charset, current, maxChars)
-                } else if (mime.startsWith("text/") || mime.contains("json") ||
-                    looksLikeJson(bytes) || (mime == "application/octet-stream" && !looksBinary(bytes))
-                ) {
-                    val text = decodeText(bytes, charset)
-                    if (text.contains('\u0000')) {
-                        "Unable to extract page content: binary data (URL: $current)"
-                    } else {
-                        "URL: $current\n\n" + clip(text, maxChars)
+            val result = fetchClient.newCall(request).runCancellable { activeCall ->
+                val response = try {
+                    activeCall.execute()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    if (attempt < MAX_ATTEMPTS - 1) {
+                        attempt++
+                        delay(300L * attempt)
+                        return@runCancellable null
                     }
-                } else {
-                    "Unable to extract page content: unsupported content type ${mime.ifBlank { "unknown" }} (URL: $current)"
+                    throw ToolException("Page request failed: ${e.message.orEmpty()}")
+                }
+
+                if (response.code in 300..399) {
+                    val location = response.header("Location")
+                    response.close()
+                    if (location.isNullOrBlank()) throw ToolException("Page redirect is missing a Location header")
+                    if (++redirects > MAX_REDIRECTS) throw ToolException("Too many page redirects")
+                    val next = current.resolve(location) ?: throw ToolException("Invalid redirect URL")
+                    current = validateUrl(next.toString())
+                    return@runCancellable null
+                }
+
+                if (!response.isSuccessful) {
+                    val code = response.code
+                    response.close()
+                    if ((code == 403 || code == 429 || code >= 500) && attempt < MAX_ATTEMPTS - 1) {
+                        attempt++
+                        delay(if (code == 429 || code >= 500) 700L * attempt else 250L)
+                        return@runCancellable null
+                    }
+                    throw ToolException(
+                        when (code) {
+                            401, 403 -> "Page request failed: HTTP $code (the site may reject automated fetching)"
+                            429 -> "Page request failed: HTTP 429 (rate limited)"
+                            else -> "Page request failed: HTTP $code"
+                        },
+                    )
+                }
+
+                response.use { resp ->
+                    val contentType = resp.header("Content-Type").orEmpty()
+                    val mime = contentType.substringBefore(';').trim().lowercase()
+                    val charset = charsetName(
+                        Regex("charset=([^;]+)", RegexOption.IGNORE_CASE)
+                            .find(contentType)?.groupValues?.getOrNull(1)?.trim()?.trim('"'),
+                    )
+                    val bytes = resp.peekBody(MAX_BODY_BYTES).bytes()
+                    val isHtml = mime.contains("html") || mime.contains("xml") || mime.isBlank() ||
+                        (mime == "application/octet-stream" && looksLikeHtml(bytes))
+                    if (isHtml) {
+                        extractHtml(bytes, charset, current, maxChars)
+                    } else if (mime.startsWith("text/") || mime.contains("json") ||
+                        looksLikeJson(bytes) || (mime == "application/octet-stream" && !looksBinary(bytes))
+                    ) {
+                        val text = decodeText(bytes, charset)
+                        if (text.contains('\u0000')) {
+                            "Unable to extract page content: binary data (URL: $current)"
+                        } else {
+                            "URL: $current\n\n" + clip(text, maxChars)
+                        }
+                    } else {
+                        "Unable to extract page content: unsupported content type ${mime.ifBlank { "unknown" }} (URL: $current)"
+                    }
                 }
             }
-        }
-        } finally {
-            cancelHandle.dispose()
+            if (result != null) return@withContext result
         }
         @Suppress("UNREACHABLE_CODE")
         ""
@@ -312,7 +307,7 @@ class WebTools(
             .post(payload.toRequestBody("application/json".toMediaType()))
             .build()
         val body = try {
-            withCall(http.newCall(request)) { resp ->
+            http.newCall(request).useCancellable { resp ->
                 val text = resp.peekBody(MAX_SEARCH_BYTES).string()
                 if (!resp.isSuccessful) {
                     throw ToolException("HTTP ${resp.code} ${text.take(300)}")
@@ -415,7 +410,7 @@ class WebTools(
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.5")
             .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
         if (form == null) builder.get() else builder.post(form)
-        return withCall(searchClient.newCall(builder.build())) { resp ->
+        return searchClient.newCall(builder.build()).useCancellable { resp ->
             if (!resp.isSuccessful) throw ToolException("HTTP ${resp.code}")
             if (resp.code == 202) {
                 throw ToolException(
@@ -446,15 +441,6 @@ class WebTools(
         }
     }
 
-    /** 绑定协程取消：协程结束/取消时取消 OkHttp 调用。 */
-    private suspend fun <T> withCall(call: okhttp3.Call, block: (okhttp3.Response) -> T): T {
-        val handle = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
-        return try {
-            call.execute().use(block)
-        } finally {
-            handle.dispose()
-        }
-    }
 
     private fun parseDuckHtml(doc: Document): List<SearchHit> =
         doc.select("div.result, div.web-result").mapNotNull { element ->

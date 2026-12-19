@@ -70,9 +70,7 @@ private val PRETTY_JSON = Json { prettyPrint = true }
 fun ToolCallCard(call: UiToolCall) {
     val colors = DsTheme.colors
     val isSubagent = call.name == "task"
-    var expanded by rememberSaveable(call.id) {
-        mutableStateOf(!isSubagent && call.status == ToolStatus.ERROR)
-    }
+    var expanded by rememberSaveable(call.id) { mutableStateOf(false) }
     val subagentRun = call.subagentRun
     val subtitle = if (subagentRun != null && !expanded) {
         listOfNotNull(

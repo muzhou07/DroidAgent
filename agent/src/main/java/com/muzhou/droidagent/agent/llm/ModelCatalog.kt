@@ -1,67 +1,65 @@
 package com.muzhou.droidagent.agent.llm
 
-import kotlinx.serialization.json.Json
+import com.muzhou.droidagent.agent.util.AgentJson
+import com.muzhou.droidagent.agent.util.useCancellable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
-/**
- * 读取 OpenAI 兼容服务的模型列表（GET {baseUrl}/models）。
- * 仅用于设置页填充模型候选，手动添加的模型始终保留。
- */
 object ModelCatalog {
     private const val MAX_RESPONSE_BYTES = 2L * 1024 * 1024
-
-    private val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
-
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
-    fun fetchModels(
+    suspend fun fetchModels(
         baseUrl: String,
         apiKey: String,
         extraHeaders: Map<String, String> = emptyMap(),
-    ): List<String> {
-        val normalized = normalizeBaseUrl(baseUrl)
-        require(normalized.isNotBlank()) { "Base URL is empty" }
-        val root = normalized.trimEnd('/')
-        // 只使用用户配置的地址，禁止 TLS 失败后自动降级到明文 HTTP。
-        return requestModels("$root/models", apiKey, extraHeaders)
-    }
-
-    private fun requestModels(
-        url: String,
-        apiKey: String,
-        extraHeaders: Map<String, String>,
-    ): List<String> {
-        val builder = Request.Builder().url(url).get()
-        if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer $apiKey")
-        extraHeaders.forEach { (key, value) ->
-            if (key.isNotBlank() && value.isNotBlank()) builder.header(key, value)
-        }
-        client.newCall(builder.build()).execute().use { response ->
-            val body = response.peekBody(MAX_RESPONSE_BYTES).string()
-            if (!response.isSuccessful) {
-                error("HTTP ${response.code}: ${body.take(300)}")
+        api: LlmApi = LlmApi.OPENAI_CHAT,
+    ): List<String> = withContext(Dispatchers.IO) {
+        val endpoint = apiRoot(baseUrl, api).newBuilder().addPathSegment("models").build()
+        val result = linkedSetOf<String>()
+        val seenCursors = HashSet<String>()
+        var cursor: String? = null
+        repeat(10) {
+            val url = endpoint.newBuilder().apply {
+                cursor?.let { setQueryParameter(if (api == LlmApi.GEMINI) "pageToken" else "after_id", it) }
+            }.build()
+            val request = Request.Builder().url(url).get().llmHeaders(api, apiKey, extraHeaders).build()
+            val page = client.newCall(request).useCancellable { response ->
+                val body = response.peekBody(MAX_RESPONSE_BYTES + 1).string()
+                if (!response.isSuccessful) error("HTTP ${response.code}: ${body.take(300)}")
+                if (body.length > MAX_RESPONSE_BYTES) error("Model catalog is too large")
+                AgentJson.parseObjectOrNull(body) ?: error("Unable to parse model catalog")
             }
-            val rootObject = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
-                ?: return emptyList()
-            val data = rootObject["data"]?.jsonArray ?: return emptyList()
-            return data.mapNotNull { element ->
-                element.jsonObject["id"]?.jsonPrimitive?.contentOrNull
+            val entries = page.objects(if (api == LlmApi.GEMINI) "models" else "data")
+            entries.forEach { entry ->
+                val methods = entry["supportedGenerationMethods"] as? JsonArray
+                val id = if (api == LlmApi.GEMINI) {
+                    entry.str("name")?.removePrefix("models/")?.takeIf {
+                        methods == null || methods.any { (it as? JsonPrimitive)?.contentOrNull == "generateContent" }
+                    }
+                } else entry.str("id")
+                id?.takeIf { it.isNotBlank() }?.let(result::add)
             }
-                .filter { it.isNotBlank() }
-                .distinct()
-                .sorted()
+            val next = when (api) {
+                LlmApi.GEMINI -> page.str("nextPageToken")
+                LlmApi.ANTHROPIC_MESSAGES -> page.str("last_id")?.takeIf { page.str("has_more") == "true" }
+                else -> null
+            }
+            if (next.isNullOrBlank() || !seenCursors.add(next)) return@withContext result.sorted()
+            cursor = next
         }
+        result.sorted()
     }
 }

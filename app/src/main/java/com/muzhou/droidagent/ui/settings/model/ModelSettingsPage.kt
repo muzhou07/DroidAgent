@@ -97,7 +97,7 @@ internal fun ModelSettingsPage(
             launch {
                 val ok = runCatching {
                     withContext(Dispatchers.IO) {
-                        ModelCatalog.fetchModels(provider.baseUrl, provider.apiKey, draft.extraHeaders)
+                        ModelCatalog.fetchModels(provider.baseUrl, provider.apiKey, draft.extraHeaders, provider.api)
                     }
                 }.isSuccess
                 providerStatus = providerStatus + (provider.id to ok)

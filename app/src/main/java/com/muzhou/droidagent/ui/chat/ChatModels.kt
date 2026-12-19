@@ -5,7 +5,6 @@ import com.muzhou.droidagent.agent.AgentEvent
 import com.muzhou.droidagent.agent.SubagentRunInfo
 import com.muzhou.droidagent.agent.llm.Usage
 import com.muzhou.droidagent.agent.mcp.McpServerState
-import com.muzhou.droidagent.agent.tool.ApprovalRequest
 import com.muzhou.droidagent.agent.workspace.Workspace
 import com.muzhou.droidagent.data.AppSettings
 import com.muzhou.droidagent.data.Session
@@ -63,16 +62,29 @@ data class ChatUiState(
     val workspace: Workspace? = null,
     val items: List<ChatItem> = emptyList(),
     val isRunning: Boolean = false,
+    val runningSessionIds: Set<String> = emptySet(),
+    val unreadCompletedSessionIds: Set<String> = emptySet(),
     val error: String? = null,
     /** 密钥/提供商密文无法解密时的常驻提示，设置页与聊天页都会展示。 */
     val secretWarning: String? = null,
     val todo: List<TodoItem> = emptyList(),
-    val pendingApproval: ApprovalRequest? = null,
+    val pendingApproval: ChatApproval? = null,
     val usage: Usage? = null,
     val settings: AppSettings = AppSettings(),
     val mcpStates: List<McpServerState> = emptyList(),
     val contextStats: AgentEvent.ContextStats? = null,
 )
+
+internal val ChatItem.Assistant.showsActions: Boolean
+    get() = !streaming && (toolCalls.isEmpty() || interrupted) && (text.isNotBlank() || interrupted)
+
+internal fun ChatUiState.regenerationTargetKey(): String? {
+    if (isRunning) return null
+    val userIndex = items.indexOfLast { it is ChatItem.User }
+    if (userIndex < 0) return null
+    return items.subList(userIndex + 1, items.size)
+        .lastOrNull { it is ChatItem.Assistant && it.showsActions }?.key
+}
 
 data class AttachmentInput(
     val name: String,

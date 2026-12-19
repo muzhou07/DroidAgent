@@ -122,6 +122,8 @@ internal fun AppSettings.boundSubagentConfig(
         baseUrl = provider.baseUrl,
         apiKey = provider.apiKey,
         model = binding.model,
+        api = provider.api,
+        providerId = provider.id,
         reasoningEffort = effort,
         // Custom headers may carry credentials for the main provider.
         extraHeaders = if (provider.id == activeProvider()?.id) extraHeaders else emptyMap(),

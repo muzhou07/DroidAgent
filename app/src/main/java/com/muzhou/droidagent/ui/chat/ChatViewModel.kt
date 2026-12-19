@@ -15,12 +15,15 @@ import com.muzhou.droidagent.data.workspace.WorkspaceFactory
 import com.muzhou.droidagent.agent.workspace.WorkspaceKind
 import com.muzhou.droidagent.data.AppContainer
 import com.muzhou.droidagent.data.AppSettings
+import com.muzhou.droidagent.data.AgentRunner
 import com.muzhou.droidagent.data.Session
 import com.muzhou.droidagent.data.defaultSessionTitles
 import com.muzhou.droidagent.data.isDefaultSessionTitle
 import android.content.Intent
+import android.database.sqlite.SQLiteException
 import android.net.Uri
 import android.util.Base64
+import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -30,9 +33,12 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,32 +59,39 @@ import java.util.UUID
 
 class ChatViewModel(
     private val container: AppContainer,
+    private val runner: AgentRunner = container.runner,
 ) : ViewModel() {
     private val db = container.db
     private val stringsContext: android.content.Context get() = container.localizedContext
     private val _state = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
-    private var history: MutableList<ChatMessage> = mutableListOf()
-    private var runningJob: Job? = null
-    @Volatile
-    private var lastAgentActivityAt = 0L
+    private var visibleConversation: ChatConversation? = null
+    private val titleJobs = mutableMapOf<String, Job>()
+    private class QuickChoice<T>(val value: T)
+    private var pendingAgentMode: QuickChoice<AgentMode>? = null
+    private var pendingReasoningEffort: QuickChoice<ReasoningEffort>? = null
     private var searchJob: Job? = null
-    private var approvalDeferred: CompletableDeferred<ApprovalDecision>? = null
-    private val approvalMutex = kotlinx.coroutines.sync.Mutex()
+    private val sessionOperations = ChatSessionOperations()
+    // Serialize opening a chat with recording an offscreen completion.
+    private val unreadCompletionMutex = Mutex()
 
-    private val streamLock = Any()
-    private val sessionMutex = Mutex()
-    private val pendingText = LinkedHashMap<String, StringBuilder>()
-    private val pendingReasoning = LinkedHashMap<String, StringBuilder>()
-    private var flushJob: Job? = null
-
-    private val approvalHandler = ApprovalHandler { request -> requestApproval(request) }
+    private fun updateConversation(conversation: ChatConversation, change: (ChatConversationUi) -> ChatConversationUi) {
+        conversation.ui = change(conversation.ui)
+        if (visibleConversation === conversation) _state.update { it.withConversation(conversation.ui) }
+    }
 
     init {
         viewModelScope.launch {
             container.settings.settings.collect { settings ->
-                _state.update { it.copy(settings = settings) }
+                _state.update {
+                    it.copy(
+                        settings = settings.copy(
+                            agentMode = pendingAgentMode?.value ?: settings.agentMode,
+                            reasoningEffort = pendingReasoningEffort?.value ?: settings.reasoningEffort,
+                        ),
+                    )
+                }
             }
         }
         viewModelScope.launch {
@@ -101,8 +114,9 @@ class ChatViewModel(
         }
         viewModelScope.launch {
             container.jobs.events.collect { event ->
-                val current = _state.value.session?.id
-                if (current != null && current == event.ownerId) {
+                val conversation = sessionOperations.runFor(event.ownerId)?.conversation
+                    ?: visibleConversation?.takeIf { it.sessionId == event.ownerId }
+                if (conversation != null) {
                     val status = when {
                         event.killed -> stringsContext.getString(R.string.vm_job_killed)
                         event.exitCode == 0 -> stringsContext.getString(R.string.vm_job_exit0)
@@ -110,6 +124,7 @@ class ChatViewModel(
                         else -> stringsContext.getString(R.string.vm_job_finished)
                     }
                     addNote(
+                        conversation,
                         stringsContext.getString(
                             R.string.vm_job_note,
                             event.id,
@@ -123,7 +138,7 @@ class ChatViewModel(
         viewModelScope.launch { initialize() }
     }
 
-    private suspend fun initialize() = sessionMutex.withLock {
+    private suspend fun initialize() = sessionOperations.change {
         val draftTitle = stringsContext.getString(R.string.vm_new_chat)
         withContext(Dispatchers.IO) {
             db.renameDraftSessions(
@@ -147,18 +162,21 @@ class ChatViewModel(
         val draft = withContext(Dispatchers.IO) {
             db.createSession(draftTitle, activeWorkspace.id)
         }
-        val refreshedSessions = withContext(Dispatchers.IO) { db.listSessions() }
+        val (refreshedSessions, unreadCompletedSessionIds) = withContext(Dispatchers.IO) {
+            db.listSessions() to db.listUnreadCompletedSessionIds()
+        }
         _state.update {
             it.copy(
                 sessions = refreshedSessions,
                 workspaces = workspaces,
+                unreadCompletedSessionIds = unreadCompletedSessionIds,
                 ready = true,
             )
         }
         loadSessionInternal(draft)
     }
 
-    private suspend fun loadSessionInternal(input: Session) {
+    private suspend fun loadSessionInternal(input: Session, openedByUser: Boolean = false) {
         val session = withContext(Dispatchers.IO) { db.getSession(input.id) } ?: input
         val workspaces = withContext(Dispatchers.IO) { db.listWorkspaces() }
         val fallback = workspaces.firstOrNull { it.id == "default" } ?: workspaces.first()
@@ -169,58 +187,66 @@ class ChatViewModel(
         viewModelScope.launch {
             container.settings.saveLastWorkspaceId(workspace.id)
         }
-        val stored = withContext(Dispatchers.IO) { db.listMessages(session.id) }
-        val prepared = withContext(Dispatchers.Default) {
-            val repaired = HistorySanitizer.sanitize(stored.map { it.message }).toMutableList()
-            repaired to buildItems(stored)
+        val live = sessionOperations.runFor(session.id)?.conversation
+        val conversation = live ?: run {
+            val stored = withContext(Dispatchers.IO) { db.listMessages(session.id) }
+            withContext(Dispatchers.Default) {
+                ChatConversation(
+                    session.id,
+                    HistorySanitizer.sanitize(stored.map { it.message }).toMutableList(),
+                    ChatConversationUi(buildItems(stored)),
+                )
+            }
         }
-        history = prepared.first
-        _state.update {
-            it.copy(
-                session = session.copy(workspaceId = workspace.id),
-                workspace = workspace,
-                workspaces = workspaces,
-                items = prepared.second,
-                isRunning = false,
-                error = null,
-                todo = emptyList(),
-                usage = null,
-                contextStats = null,
-                pendingApproval = null,
-            )
+        unreadCompletionMutex.withLock {
+            if (openedByUser) clearUnreadCompletion(session.id)
+            visibleConversation = conversation
+            _state.update {
+                it.copy(
+                    session = session.copy(workspaceId = workspace.id),
+                    workspace = workspace,
+                    workspaces = workspaces,
+                    error = null,
+                ).withConversation(conversation.ui)
+            }
         }
+        if (live != null) return
+        val initialHistory = conversation.history.toList()
         viewModelScope.launch {
             val contextStats = withContext(Dispatchers.IO) {
                 runCatching {
                     val settings = container.settings.settings.value
-                    container.runner.estimateContext(
+                    runner.estimateContext(
                         sessionId = session.id,
                         workspace = workspace,
                         settings = settings,
                         subagentProfiles = if (settings.customSubagentsEnabled) db.listSubagentProfiles() else emptyList(),
-                        history = prepared.first.toList(),
+                        history = initialHistory,
                     )
                 }.getOrNull()
             }
-            _state.update { current ->
-                if (current.session?.id == session.id) current.copy(contextStats = contextStats) else current
+            if (!conversation.ui.isRunning && conversation.ui.contextStats == null &&
+                conversation.history == initialHistory
+            ) {
+                updateConversation(conversation) { it.copy(contextStats = contextStats) }
             }
         }
     }
 
     fun newSession(workspaceId: String? = null) {
-        if (_state.value.isRunning) return
         viewModelScope.launch {
-            sessionMutex.withLock {
+            sessionOperations.change {
                 val targetWorkspaceId = workspaceId
                     ?: _state.value.workspace?.id
                     ?: "default"
                 val current = _state.value.session
-                if (current != null && current.title == stringsContext.getString(R.string.vm_new_chat)) {
+                if (current != null && sessionOperations.runFor(current.id) == null &&
+                    current.title == stringsContext.getString(R.string.vm_new_chat)
+                ) {
                     val empty = withContext(Dispatchers.IO) { db.messageCount(current.id) } == 0
                     if (empty) {
-                        if (current.workspaceId == targetWorkspaceId) return@launch
-                        withContext(Dispatchers.IO) { db.deleteSession(current.id) }
+                        if (current.workspaceId == targetWorkspaceId) return@change
+                        deleteStoredSession(current.id)
                     }
                 }
                 val session = withContext(Dispatchers.IO) {
@@ -233,27 +259,40 @@ class ChatViewModel(
     }
 
     fun selectSession(sessionId: String) {
-        if (_state.value.isRunning) {
-            _state.update { it.copy(error = stringsContext.getString(R.string.vm_stop_first)) }
-            return
-        }
-        if (_state.value.session?.id == sessionId) return
         viewModelScope.launch {
-            sessionMutex.withLock {
+            sessionOperations.change {
                 val current = _state.value.session
-                if (current != null && current.id != sessionId &&
+                if (current?.id == sessionId) {
+                    unreadCompletionMutex.withLock { clearUnreadCompletion(sessionId) }
+                    return@change
+                }
+                val session = withContext(Dispatchers.IO) { db.getSession(sessionId) } ?: return@change
+                if (current != null && sessionOperations.runFor(current.id) == null &&
                     current.title == stringsContext.getString(R.string.vm_new_chat)
                 ) {
                     val empty = withContext(Dispatchers.IO) { db.messageCount(current.id) } == 0
                     if (empty) {
-                        withContext(Dispatchers.IO) { db.deleteSession(current.id) }
+                        deleteStoredSession(current.id)
                     }
                 }
-                val session = withContext(Dispatchers.IO) { db.getSession(sessionId) } ?: return@launch
-                loadSessionInternal(session)
+                loadSessionInternal(session, openedByUser = true)
                 refreshSessions()
             }
         }
+    }
+
+    private suspend fun clearUnreadCompletion(sessionId: String) {
+        if (sessionId in _state.value.unreadCompletedSessionIds && persistUnreadCompletion(sessionId, false)) {
+            _state.update { it.copy(unreadCompletedSessionIds = it.unreadCompletedSessionIds - sessionId) }
+        }
+    }
+
+    private suspend fun persistUnreadCompletion(sessionId: String, unread: Boolean): Boolean = try {
+        withContext(Dispatchers.IO) { db.setUnreadCompletion(sessionId, unread) }
+        true
+    } catch (_: SQLiteException) {
+        Log.w("ChatViewModel", "Could not save unread completion state")
+        false
     }
 
     fun searchSessions(query: String) {
@@ -285,11 +324,9 @@ class ChatViewModel(
     }
 
     fun deleteSession(sessionId: String) {
-        if (_state.value.isRunning) return
-        container.jobs.killOwner(sessionId)
         viewModelScope.launch {
-            sessionMutex.withLock {
-                withContext(Dispatchers.IO) { db.deleteSession(sessionId) }
+            sessionOperations.change {
+                deleteStoredSession(sessionId)
                 val remaining = withContext(Dispatchers.IO) { db.listSessions() }
                 if (remaining.isEmpty()) {
                     val workspaceId = _state.value.workspace?.id ?: "default"
@@ -307,88 +344,188 @@ class ChatViewModel(
         }
     }
 
-    fun send(text: String, attachments: List<AttachmentInput> = emptyList()) {
+    private suspend fun deleteStoredSession(sessionId: String) {
+        val run = sessionOperations.runFor(sessionId)
+        titleJobs.remove(sessionId)?.cancelAndJoin()
+        if (run != null) {
+            stopRun(run)
+            run.job?.join()
+        }
+        withContext(Dispatchers.IO) {
+            db.deleteSession(sessionId)
+            runner.forgetSession(sessionId)
+            container.jobs.killOwner(sessionId)
+        }
+        _state.update { it.copy(unreadCompletedSessionIds = it.unreadCompletedSessionIds - sessionId) }
+    }
+
+    fun send(sessionId: String, text: String, attachments: List<AttachmentInput> = emptyList()): Boolean {
         val snapshot = _state.value
-        if (snapshot.isRunning) return
-        val session = snapshot.session ?: return
-        val workspace = snapshot.workspace ?: return
+        val session = snapshot.session ?: return false
+        val workspace = snapshot.workspace ?: return false
+        val conversation = visibleConversation?.takeIf { it.sessionId == sessionId } ?: return false
         val trimmed = text.trim()
-        if (trimmed.isEmpty() && attachments.isEmpty()) return
+        if (trimmed.isEmpty() && attachments.isEmpty()) return false
         val message = buildUserMessage(trimmed, attachments)
         val userItem = userItemFromMessage(message, attachments.map { it.name })
-        history.add(message)
-        _state.update {
-            it.copy(items = it.items + userItem, isRunning = true, error = null, usage = null)
+        val run = sessionOperations.tryStart(conversation) ?: return false
+        val runHistory = conversation.history
+        runHistory.add(message)
+        updateConversation(conversation) { it.copy(items = it.items + userItem) }
+        launchRun(run, R.string.vm_send_failed) {
+            withContext(Dispatchers.IO) { db.appendMessage(run.sessionId, message) }
+            startTitleJob(session, trimmed, attachments, snapshot.settings)
+            executeRun(run, workspace, snapshot.settings, runHistory)
         }
-        runningJob = viewModelScope.launch {
-            try {
-                withContext(Dispatchers.IO) { db.appendMessage(session.id, message) }
-                viewModelScope.launch { generateTitle(session, trimmed, attachments) }
-                executeRun(session, workspace, _state.value.settings)
-            } catch (cancelled: CancellationException) {
-                _state.update { it.copy(isRunning = false) }
-            } catch (e: Exception) {
-                handleEvent(
-                    AgentEvent.Error(
-                        stringsContext.getString(
-                            R.string.vm_send_failed,
-                            e.message ?: e.javaClass.simpleName,
-                        ),
-                        fatal = true,
-                    ),
-                )
-                _state.update { it.copy(isRunning = false) }
-            }
-        }
+        return true
     }
 
-    fun regenerate() {
-        if (_state.value.isRunning) return
-        val session = _state.value.session ?: return
-        val workspace = _state.value.workspace ?: return
-        runningJob = viewModelScope.launch {
+    fun regenerate(answerKey: String) {
+        val snapshot = _state.value
+        if (snapshot.regenerationTargetKey() != answerKey) return
+        val workspace = snapshot.workspace ?: return
+        val conversation = visibleConversation ?: return
+        val run = sessionOperations.tryStart(conversation) ?: return
+        launchRun(run, R.string.vm_regen_failed) {
+            val stored = withContext(Dispatchers.IO) { db.listMessages(run.sessionId) }
+            val lastUser = stored.lastOrNull { it.message.role == "user" } ?: return@launchRun
+            val originalTailSeq = stored.last().seq
+            val previousItems = snapshot.items.associateBy { it.key }
+            val lastUserIndex = snapshot.items.indexOfLast { it is ChatItem.User }
+            val answerKeys = if (lastUserIndex >= 0) {
+                snapshot.items.drop(lastUserIndex + 1).mapTo(HashSet()) { it.key }
+            } else emptySet()
+            val retryHistory = withContext(Dispatchers.Default) {
+                HistorySanitizer.sanitize(stored.takeWhile { it.seq <= lastUser.seq }.map { it.message }).toMutableList()
+            }
+            val attempt = RegenerationAttempt { persistRunMessage(run, it) }
+            var replaced = false
             try {
-                val stored = withContext(Dispatchers.IO) { db.listMessages(session.id) }
-                val lastUser = stored.lastOrNull { it.message.role == "user" } ?: return@launch
-                withContext(Dispatchers.IO) { db.deleteMessagesAfterSeq(session.id, lastUser.seq) }
-                val kept = stored.filter { it.seq <= lastUser.seq }
-                val prepared = withContext(Dispatchers.Default) {
-                    HistorySanitizer.sanitize(kept.map { it.message }).toMutableList() to buildItems(kept)
+                executeRun(
+                    run, workspace, snapshot.settings, retryHistory,
+                    saveMessage = attempt::onMessage,
+                    onEvent = { event ->
+                        attempt.onEvent(event)
+                        // A stopped retry must not mark the original answer as interrupted.
+                        if (event != AgentEvent.Cancelled) handleEvent(run, event)
+                    },
+                )
+                currentCoroutineContext().ensureActive()
+                val reply = attempt.completedReply() ?: return@launchRun
+                withContext(NonCancellable) {
+                    withContext(Dispatchers.IO) {
+                        db.replaceRegeneratedReply(run.sessionId, lastUser.seq, originalTailSeq, reply)
+                    }
+                    conversation.history = retryHistory
+                    updateConversation(conversation) { state -> state.copy(items = state.items.filterNot { it.key in answerKeys }) }
+                    replaced = true
                 }
-                history = prepared.first
-                _state.update { it.copy(items = prepared.second, isRunning = true, error = null, usage = null) }
-                executeRun(session, workspace, _state.value.settings)
-            } catch (cancelled: CancellationException) {
-                _state.update { it.copy(isRunning = false) }
-            } catch (e: Exception) {
-                handleEvent(
-                    AgentEvent.Error(
-                        stringsContext.getString(
-                            R.string.vm_regen_failed,
-                            e.message ?: e.javaClass.simpleName,
-                        ),
-                        fatal = true,
-                    ),
-                )
-                _state.update { it.copy(isRunning = false) }
+            } finally {
+                if (!replaced) {
+                    finishStreaming(run)
+                    val interrupted = stringsContext.getString(R.string.chat_interrupted_tool)
+                    updateConversation(conversation) { state ->
+                        state.copy(
+                            items = state.items.mapNotNull { item ->
+                                previousItems[item.key] ?: when {
+                                    item !is ChatItem.Assistant -> item
+                                    item.toolCalls.isEmpty() -> null
+                                    else -> item.copy(toolCalls = item.toolCalls.map { it.interruptIfRunning(interrupted) })
+                                }
+                            },
+                            usage = snapshot.usage,
+                            contextStats = snapshot.contextStats,
+                        )
+                    }
+                    if (attempt.hasToolMessages) {
+                        // The failed retry may have performed tools. Keep their results in future context.
+                        withContext(NonCancellable) {
+                            conversation.history = withContext(Dispatchers.IO) {
+                                HistorySanitizer.sanitize(db.listMessages(run.sessionId).map { it.message }).toMutableList()
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
-    private suspend fun executeRun(session: Session, workspace: Workspace, settings: AppSettings) {
-        _state.update { it.copy(isRunning = true, error = null) }
-        lastAgentActivityAt = System.currentTimeMillis()
+    private fun launchRun(
+        run: ChatRun,
+        failureMessage: Int,
+        block: suspend () -> Unit,
+    ) {
+        val conversation = run.conversation
+        val previousItemKeys = conversation.ui.items.mapTo(HashSet()) { it.key }
+        conversation.ui = conversation.ui.copy(isRunning = true, usage = null)
+        _state.update {
+            it.withConversation(conversation.ui).copy(error = null, runningSessionIds = sessionOperations.runningSessionIds())
+        }
+        val job = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                handleEvent(
+                    run,
+                    AgentEvent.Error(
+                        stringsContext.getString(failureMessage, e.message ?: e.javaClass.simpleName),
+                        fatal = true,
+                    ),
+                )
+            } finally {
+                finishStreaming(run)
+                withContext(NonCancellable) { run.noteWrite?.join() }
+                if (run.stopRequested) {
+                    markInterruptedTools(conversation, previousItemKeys)
+                    withContext(NonCancellable) {
+                        withContext(Dispatchers.IO) { container.jobs.stopRun(run.id) }
+                    }
+                }
+                markAllAssistantDone(conversation)
+                val finishedNaturally = currentCoroutineContext().isActive
+                withContext(NonCancellable) {
+                    unreadCompletionMutex.withLock {
+                        val visible = visibleConversation === conversation
+                        val markUnread = !visible && !run.stopRequested && finishedNaturally &&
+                            persistUnreadCompletion(run.sessionId, true)
+                        sessionOperations.complete(run)
+                        conversation.ui = conversation.ui.copy(isRunning = false, pendingApproval = null)
+                        _state.update { state ->
+                            val updated = if (visible) state.withConversation(conversation.ui) else state
+                            updated.copy(
+                                runningSessionIds = sessionOperations.runningSessionIds(),
+                                unreadCompletedSessionIds = if (markUnread) {
+                                    state.unreadCompletedSessionIds + run.sessionId
+                                } else state.unreadCompletedSessionIds,
+                            )
+                        }
+                    }
+                }
+                refreshSessions()
+            }
+        }
+        if (sessionOperations.owns(run)) run.job = job
+    }
+
+    private suspend fun executeRun(
+        run: ChatRun,
+        workspace: Workspace,
+        settings: AppSettings,
+        runHistory: MutableList<ChatMessage>,
+        saveMessage: suspend (CommittedMessage) -> Unit = { persistRunMessage(run, it) },
+        onEvent: (AgentEvent) -> Unit = { handleEvent(run, it) },
+    ) {
+        run.lastActivityAt = System.currentTimeMillis()
         val watchdog = viewModelScope.launch {
-            while (true) {
+            while (sessionOperations.owns(run)) {
                 delay(15_000)
-                if (System.currentTimeMillis() - lastAgentActivityAt > 12 * 60_000L) {
-                    handleEvent(
-                        AgentEvent.Error(
-                            stringsContext.getString(R.string.vm_watchdog),
-                            fatal = true,
-                        ),
+                if (sessionOperations.owns(run) && run.isUnresponsive(System.currentTimeMillis())) {
+                    onEvent(
+                        AgentEvent.Error(stringsContext.getString(R.string.vm_watchdog), fatal = true),
                     )
-                    runningJob?.cancel()
+                    stopRun(run)
                     break
                 }
             }
@@ -397,32 +534,24 @@ class ChatViewModel(
             val subagentProfiles = if (settings.customSubagentsEnabled) {
                 withContext(Dispatchers.IO) { db.listSubagentProfiles() }
             } else emptyList()
-            container.runner.run(
-                sessionId = session.id,
+            runner.run(
+                sessionId = run.sessionId,
                 workspace = workspace,
                 settings = settings,
                 subagentProfiles = subagentProfiles,
-                history = history,
-                approval = approvalHandler,
-                onEvent = { event -> handleEvent(event) },
+                history = runHistory,
+                approval = ApprovalHandler { request -> requestApproval(run, request) },
+                onEvent = onEvent,
+                backgroundJobRunId = run.id,
                 onMessage = { committed ->
-                    withContext(Dispatchers.IO) {
-                        db.appendMessage(
-                            sessionId = session.id,
-                            message = committed.message,
-                            id = "db_${committed.id}",
-                            usage = committed.usage,
-                            elapsedMs = committed.elapsedMs,
-                            firstTokenMs = committed.firstTokenMs,
-                        )
-                    }
-                    ensureCommittedItem(committed)
+                    saveMessage(committed)
+                    if (sessionOperations.owns(run)) ensureCommittedItem(run, committed)
                 },
             )
-        } catch (_: CancellationException) {
-            // 取消由 AgentLoop 负责提交部分内容并发出事件
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
-            handleEvent(
+            onEvent(
                 AgentEvent.Error(
                     stringsContext.getString(R.string.vm_run_failed, e.message ?: e.javaClass.simpleName),
                     fatal = true,
@@ -430,40 +559,86 @@ class ChatViewModel(
             )
         } finally {
             watchdog.cancel()
-            flushStreams()
-            markAllAssistantDone()
-            _state.update { it.copy(isRunning = false, pendingApproval = null) }
-            refreshSessions()
         }
     }
 
-    fun stop() {
-        approvalDeferred?.complete(ApprovalDecision.DENY)
-        approvalDeferred = null
-        _state.update { it.copy(pendingApproval = null) }
-        runningJob?.cancel()
+    private suspend fun persistRunMessage(run: ChatRun, committed: CommittedMessage) {
+        withContext(Dispatchers.IO) {
+            db.appendMessage(
+                sessionId = run.sessionId,
+                message = committed.message,
+                id = "db_${committed.id}",
+                usage = committed.usage,
+                elapsedMs = committed.elapsedMs,
+                firstTokenMs = committed.firstTokenMs,
+            )
+        }
+    }
+
+    fun stop(sessionId: String) {
+        if (visibleConversation?.sessionId != sessionId) return
+        sessionOperations.runFor(sessionId)?.let(::stopRun)
+    }
+
+    private fun stopRun(run: ChatRun) {
+        run.stopRequested = true
+        titleJobs[run.sessionId]?.cancel()
+        run.job?.cancel()
+        run.conversation.ui.pendingApproval?.decision?.complete(ApprovalDecision.DENY)
     }
 
     fun setAgentMode(mode: AgentMode) {
-        val current = _state.value.settings
-        if (current.agentMode == mode) return
-        val next = current.copy(agentMode = mode)
-        _state.update { it.copy(settings = next) }
-        viewModelScope.launch { container.settings.save(next) }
+        if (_state.value.settings.agentMode == mode) return
+        val choice = QuickChoice(mode)
+        pendingAgentMode = choice
+        _state.update { it.copy(settings = it.settings.copy(agentMode = mode)) }
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                container.settings.saveAgentMode(mode)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (pendingAgentMode === choice) {
+                    _state.update {
+                        it.copy(
+                            settings = it.settings.copy(agentMode = container.settings.settings.value.agentMode),
+                            error = stringsContext.getString(R.string.chat_quick_setting_save_failed),
+                        )
+                    }
+                }
+            } finally {
+                if (pendingAgentMode === choice) pendingAgentMode = null
+            }
+        }
     }
 
     fun setReasoningEffort(effort: ReasoningEffort) {
-        val current = _state.value.settings
-        if (current.reasoningEffort == effort) return
-        val next = current.copy(reasoningEffort = effort)
-        _state.update { it.copy(settings = next) }
-        viewModelScope.launch { container.settings.save(next) }
+        if (_state.value.settings.reasoningEffort == effort) return
+        val choice = QuickChoice(effort)
+        pendingReasoningEffort = choice
+        _state.update { it.copy(settings = it.settings.copy(reasoningEffort = effort)) }
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                container.settings.saveReasoningEffort(effort)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (pendingReasoningEffort === choice) {
+                    _state.update {
+                        it.copy(
+                            settings = it.settings.copy(reasoningEffort = container.settings.settings.value.reasoningEffort),
+                            error = stringsContext.getString(R.string.chat_quick_setting_save_failed),
+                        )
+                    }
+                }
+            } finally {
+                if (pendingReasoningEffort === choice) pendingReasoningEffort = null
+            }
+        }
     }
 
-    fun resolveApproval(decision: ApprovalDecision) {
-        approvalDeferred?.complete(decision)
-        approvalDeferred = null
-        _state.update { it.copy(pendingApproval = null) }
+    fun resolveApproval(approval: ChatApproval, decision: ApprovalDecision) {
+        if (visibleConversation?.ui?.pendingApproval === approval) approval.decision.complete(decision)
     }
 
     fun dismissError() {
@@ -540,12 +715,8 @@ class ChatViewModel(
         if (workspaceId == "default") return
         _state.update { it.copy(error = null) }
         viewModelScope.launch {
-            sessionMutex.withLock {
-                if (_state.value.isRunning) {
-                    _state.update { it.copy(error = stringsContext.getString(R.string.vm_stop_first)) }
-                    return@withLock
-                }
-                val workspace = _state.value.workspaces.firstOrNull { it.id == workspaceId } ?: return@withLock
+            sessionOperations.change {
+                val workspace = _state.value.workspaces.firstOrNull { it.id == workspaceId } ?: return@change
                 val workspaces = try {
                     withContext(Dispatchers.IO) {
                         if (db.deleteWorkspace(workspaceId)) db.listWorkspaces() else null
@@ -554,11 +725,11 @@ class ChatViewModel(
                     throw cancelled
                 } catch (_: Exception) {
                     _state.update { it.copy(error = stringsContext.getString(R.string.vm_delete_ws_failed)) }
-                    return@withLock
+                    return@change
                 }
                 if (workspaces == null) {
                     _state.update { it.copy(error = stringsContext.getString(R.string.vm_ws_has_sessions)) }
-                    return@withLock
+                    return@change
                 }
                 val uri = workspace.uri
                 if (workspace.kind == WorkspaceKind.SAF && !uri.isNullOrBlank() && workspaces.none { it.uri == uri }) {
@@ -574,32 +745,49 @@ class ChatViewModel(
         }
     }
 
-    /** 并发子代理可能同时请求审批，这里串行化，确保同一时刻只有一个审批面板。 */
-    private suspend fun requestApproval(request: ApprovalRequest): ApprovalDecision =
-        approvalMutex.withLock {
-            currentCoroutineContext().ensureActive()
-            val deferred = CompletableDeferred<ApprovalDecision>()
-            approvalDeferred = deferred
-            _state.update { it.copy(pendingApproval = request) }
-            try {
-                deferred.await()
-            } finally {
-                if (approvalDeferred === deferred) approvalDeferred = null
-                _state.update { it.copy(pendingApproval = null) }
-            }
+    /** 同一会话内的并发子代理按顺序审批。其他会话在切回时显示各自的审批。 */
+    private suspend fun requestApproval(
+        run: ChatRun,
+        request: ApprovalRequest,
+    ): ApprovalDecision = run.approvalMutex.withLock {
+        currentCoroutineContext().ensureActive()
+        if (!sessionOperations.owns(run)) return@withLock ApprovalDecision.DENY
+        val approval = ChatApproval(request)
+        updateConversation(run.conversation) { it.copy(pendingApproval = approval) }
+        try {
+            approval.decision.await()
+        } finally {
+            run.lastActivityAt = System.currentTimeMillis()
+            updateConversation(run.conversation) { it.copy(pendingApproval = null) }
         }
+    }
 
     fun refreshMcp() {
         container.refreshMcp()
+    }
+
+    private fun startTitleJob(session: Session, text: String, attachments: List<AttachmentInput>, settings: AppSettings) {
+        if (titleJobs[session.id]?.isActive == true ||
+            !isDefaultSessionTitle(session.title, stringsContext.getString(R.string.vm_new_chat))
+        ) return
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                generateTitle(session, text, attachments, settings)
+            } finally {
+                titleJobs.remove(session.id)
+            }
+        }
+        titleJobs[session.id] = job
+        job.start()
     }
 
     private suspend fun generateTitle(
         session: Session,
         text: String,
         attachments: List<AttachmentInput>,
+        settings: AppSettings,
     ) {
         val defaultTitle = stringsContext.getString(R.string.vm_new_chat)
-        if (!isDefaultSessionTitle(session.title, defaultTitle)) return
         val seed = buildString {
             if (text.isNotBlank()) append(text.take(1500))
             if (attachments.isNotEmpty()) {
@@ -614,7 +802,7 @@ class ChatViewModel(
         val generated = try {
             withContext(Dispatchers.IO) {
                 container.client.complete(
-                    config = _state.value.settings.toAgentSettings(container.context).llmConfig(),
+                    config = settings.toAgentSettings(container.context).llmConfig(),
                     messages = listOf(
                         ChatMessage.system(
                             stringsContext.getString(R.string.vm_title_prompt),
@@ -847,16 +1035,16 @@ class ChatViewModel(
         }
     }
 
-    private fun ensureCommittedItem(committed: CommittedMessage) {
+    private fun ensureCommittedItem(run: ChatRun, committed: CommittedMessage) {
         if (committed.message.role != "assistant") return
         // The committed message already includes every delta, including any waiting for the next UI flush.
-        synchronized(streamLock) {
-            pendingText.remove(committed.id)
-            pendingReasoning.remove(committed.id)
+        synchronized(run.streamLock) {
+            run.pendingText.remove(committed.id)
+            run.pendingReasoning.remove(committed.id)
         }
         val text = committed.message.plainText()
         val reasoning = committed.message.reasoningContent.orEmpty()
-        _state.update { st ->
+        updateConversation(run.conversation) { st ->
             val index = st.items.indexOfFirst { it is ChatItem.Assistant && it.key == committed.id }
             if (index >= 0) {
                 val item = st.items[index] as ChatItem.Assistant
@@ -885,22 +1073,24 @@ class ChatViewModel(
         }
     }
 
-    private fun handleEvent(event: AgentEvent) {
-        lastAgentActivityAt = System.currentTimeMillis()
+    private fun handleEvent(run: ChatRun, event: AgentEvent) {
+        if (!sessionOperations.owns(run)) return
+        run.recordActivity(event, System.currentTimeMillis())
+        val conversation = run.conversation
         when (event) {
-            AgentEvent.TurnStarted -> flushStreams()
-            is AgentEvent.AssistantDelta -> enqueueDelta(event.messageId, event.text, false)
-            is AgentEvent.ReasoningDelta -> enqueueDelta(event.messageId, event.text, true)
+            AgentEvent.TurnStarted -> flushStreams(run)
+            is AgentEvent.AssistantDelta -> enqueueDelta(run, event.messageId, event.text, false)
+            is AgentEvent.ReasoningDelta -> enqueueDelta(run, event.messageId, event.text, true)
             is AgentEvent.RoundCommitted -> {
-                flushStreams()
-                markAssistantDone(event.messageId)
+                flushStreams(run)
+                markAssistantDone(conversation, event.messageId)
             }
             is AgentEvent.ToolCallStarted -> {
-                flushStreams()
-                addToolCall(event.toolCallId, event.name, event.arguments)
+                flushStreams(run)
+                addToolCall(conversation, event.toolCallId, event.name, event.arguments)
             }
             is AgentEvent.ToolCallFinished -> {
-                updateToolCall(event.toolCallId) {
+                updateToolCall(conversation, event.toolCallId) {
                     it.copy(
                         output = event.output,
                         status = if (event.isError) ToolStatus.ERROR else ToolStatus.DONE,
@@ -909,9 +1099,9 @@ class ChatViewModel(
                     )
                 }
             }
-            is AgentEvent.TodoUpdated -> _state.update { it.copy(todo = event.items) }
+            is AgentEvent.TodoUpdated -> updateConversation(conversation) { it.copy(todo = event.items) }
             is AgentEvent.UsageUpdated -> {
-                _state.update { st ->
+                updateConversation(conversation) { st ->
                     val items = st.items.map { item ->
                         if (item is ChatItem.Assistant && item.key == event.messageId) {
                             item.copy(
@@ -929,55 +1119,61 @@ class ChatViewModel(
                     )
                 }
             }
-            is AgentEvent.ContextStats -> _state.update { it.copy(contextStats = event) }
+            is AgentEvent.ContextStats -> updateConversation(conversation) { it.copy(contextStats = event) }
 
             is AgentEvent.Error -> {
-                flushStreams()
-                addNote(event.message, error = true)
-                persistNote(event.message, error = true)
+                flushStreams(run)
+                addNote(conversation, event.message, error = true)
+                persistNote(run, event.message)
             }
             is AgentEvent.Cancelled -> {
-                flushStreams()
-                markAllAssistantDone(interrupted = true)
-                _state.update { it.copy(isRunning = false) }
+                flushStreams(run)
+                markAllAssistantDone(conversation, interrupted = true)
             }
             is AgentEvent.Finished -> {
-                flushStreams()
-                markAllAssistantDone()
+                flushStreams(run)
+                markAllAssistantDone(conversation)
             }
         }
     }
 
-    private fun enqueueDelta(messageId: String, text: String, reasoning: Boolean) {
-        synchronized(streamLock) {
+    private fun enqueueDelta(run: ChatRun, messageId: String, text: String, reasoning: Boolean) {
+        synchronized(run.streamLock) {
             val target = if (reasoning) {
-                pendingReasoning.getOrPut(messageId) { StringBuilder() }
+                run.pendingReasoning.getOrPut(messageId) { StringBuilder() }
             } else {
-                pendingText.getOrPut(messageId) { StringBuilder() }
+                run.pendingText.getOrPut(messageId) { StringBuilder() }
             }
             target.append(text)
-        }
-        synchronized(streamLock) {
-            if (flushJob?.isActive != true) {
-                flushJob = viewModelScope.launch {
+            if (run.flushJob?.isActive != true) {
+                run.flushJob = viewModelScope.launch {
                     delay(70)
-                    flushStreams()
+                    synchronized(run.streamLock) { run.flushJob = null }
+                    flushStreams(run)
                 }
             }
         }
     }
 
-    private fun flushStreams() {
+    private fun finishStreaming(run: ChatRun) {
+        synchronized(run.streamLock) {
+            run.flushJob?.cancel()
+            run.flushJob = null
+        }
+        flushStreams(run)
+    }
+
+    private fun flushStreams(run: ChatRun) {
         val texts: Map<String, String>
         val reasonings: Map<String, String>
-        synchronized(streamLock) {
-            texts = pendingText.mapValues { it.value.toString() }.filterValues { it.isNotEmpty() }
-            reasonings = pendingReasoning.mapValues { it.value.toString() }.filterValues { it.isNotEmpty() }
-            pendingText.clear()
-            pendingReasoning.clear()
+        synchronized(run.streamLock) {
+            texts = run.pendingText.mapValues { it.value.toString() }.filterValues { it.isNotEmpty() }
+            reasonings = run.pendingReasoning.mapValues { it.value.toString() }.filterValues { it.isNotEmpty() }
+            run.pendingText.clear()
+            run.pendingReasoning.clear()
         }
         if (texts.isEmpty() && reasonings.isEmpty()) return
-        _state.update { st ->
+        updateConversation(run.conversation) { st ->
             val items = st.items.toMutableList()
             (texts.keys + reasonings.keys).forEach { id ->
                 val index = items.indexOfFirst { it is ChatItem.Assistant && it.key == id }
@@ -1003,16 +1199,31 @@ class ChatViewModel(
         }
     }
 
-    private fun markAssistantDone(messageId: String) {
-        _state.update { st ->
+    private fun markAssistantDone(conversation: ChatConversation, messageId: String) {
+        updateConversation(conversation) { st ->
             st.copy(items = st.items.map {
                 if (it is ChatItem.Assistant && it.key == messageId) it.copy(streaming = false) else it
             })
         }
     }
 
-    private fun markAllAssistantDone(interrupted: Boolean? = null) {
-        _state.update { st ->
+    private fun markInterruptedTools(conversation: ChatConversation, previousItemKeys: Set<String>) {
+        val interrupted = stringsContext.getString(R.string.chat_interrupted_tool)
+        updateConversation(conversation) { ui ->
+            ui.copy(items = ui.items.map { item ->
+                if (item is ChatItem.Assistant && item.key !in previousItemKeys) {
+                    item.copy(toolCalls = item.toolCalls.map { it.interruptIfRunning(interrupted) })
+                } else item
+            })
+        }
+    }
+
+    private fun UiToolCall.interruptIfRunning(message: String): UiToolCall =
+        if (status == ToolStatus.RUNNING || status == ToolStatus.WAITING) copy(status = ToolStatus.ERROR, output = message)
+        else this
+
+    private fun markAllAssistantDone(conversation: ChatConversation, interrupted: Boolean? = null) {
+        updateConversation(conversation) { st ->
             val lastAssistantIndex = st.items.indexOfLast { it is ChatItem.Assistant }
             st.copy(items = st.items.mapIndexed { index, item ->
                 if (item is ChatItem.Assistant) {
@@ -1028,8 +1239,8 @@ class ChatViewModel(
         }
     }
 
-    private fun addToolCall(toolCallId: String, name: String, arguments: String) {
-        _state.update { st ->
+    private fun addToolCall(conversation: ChatConversation, toolCallId: String, name: String, arguments: String) {
+        updateConversation(conversation) { st ->
             val items = st.items.toMutableList()
             var index = items.indexOfLast { it is ChatItem.Assistant }
             if (index < 0) {
@@ -1037,7 +1248,7 @@ class ChatViewModel(
                 index = items.lastIndex
             }
             val assistant = items[index] as ChatItem.Assistant
-            if (assistant.toolCalls.any { it.id == toolCallId }) return@update st
+            if (assistant.toolCalls.any { it.id == toolCallId }) return@updateConversation st
             items[index] = assistant.copy(
                 toolCalls = assistant.toolCalls + UiToolCall(
                     id = toolCallId,
@@ -1050,8 +1261,8 @@ class ChatViewModel(
         }
     }
 
-    private fun updateToolCall(toolCallId: String, transform: (UiToolCall) -> UiToolCall) {
-        _state.update { st ->
+    private fun updateToolCall(conversation: ChatConversation, toolCallId: String, transform: (UiToolCall) -> UiToolCall) {
+        updateConversation(conversation) { st ->
             st.copy(items = st.items.map { item ->
                 if (item is ChatItem.Assistant && item.toolCalls.any { it.id == toolCallId }) {
                     item.copy(toolCalls = item.toolCalls.map {
@@ -1064,27 +1275,21 @@ class ChatViewModel(
         }
     }
 
-    private fun addNote(text: String, error: Boolean = false) {
-        _state.update {
+    private fun addNote(conversation: ChatConversation, text: String, error: Boolean = false) {
+        updateConversation(conversation) {
             it.copy(items = it.items + ChatItem.Note("note_" + UUID.randomUUID().toString().take(8), text, error))
         }
     }
 
-    private fun persistNote(text: String, error: Boolean) {
+    private fun persistNote(run: ChatRun, text: String) {
         if (text.isBlank()) return
-        val sessionId = _state.value.session?.id ?: return
-        viewModelScope.launch {
+        val preceding = run.noteWrite
+        run.noteWrite = viewModelScope.launch {
+            preceding?.join()
             withContext(Dispatchers.IO) {
-                runCatching { db.appendNote(sessionId, text, error) }
+                runCatching { db.appendNote(run.sessionId, text, error = true) }
             }
-            refreshSessions()
         }
-    }
-
-    override fun onCleared() {
-        runningJob?.cancel()
-        approvalDeferred?.complete(ApprovalDecision.DENY)
-        super.onCleared()
     }
 
     companion object {

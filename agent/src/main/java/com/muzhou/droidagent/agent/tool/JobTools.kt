@@ -14,7 +14,7 @@ class JobListTool : AgentTool {
     override suspend fun execute(arguments: JsonObject, ctx: ToolContext): ToolResult {
         val manager = ctx.jobs ?: return ToolResult(ctx.settings.strings.jobsUnavailable(), isError = true)
         val strings = ctx.settings.strings
-        val jobs = manager.list(ctx.session.sessionId)
+        val jobs = manager.list(ctx.session.backgroundJobOwnerId)
         if (jobs.isEmpty()) return ToolResult("No background jobs.")
         return ToolResult(
             jobs.joinToString("\n\n") { job ->
@@ -67,7 +67,7 @@ class JobOutputTool : AgentTool {
         val id = arguments.stringArg("job_id")
         val wait = arguments.boolArg("wait", false)
         val timeout = arguments.intArg("timeout_ms", 30_000).coerceIn(0, 60_000).toLong()
-        val output = manager.output(ctx.session.sessionId, id, wait, timeout)
+        val output = manager.output(ctx.session.backgroundJobOwnerId, id, wait, timeout)
             ?: return ToolResult("Background job not found: $id", isError = true)
         val header = buildString {
             append("[").append(output.id)
@@ -113,7 +113,7 @@ class JobKillTool : AgentTool {
     override suspend fun execute(arguments: JsonObject, ctx: ToolContext): ToolResult {
         val manager = ctx.jobs ?: return ToolResult(ctx.settings.strings.jobsUnavailable(), isError = true)
         val id = arguments.stringArg("job_id")
-        val result = manager.kill(ctx.session.sessionId, id)
+        val result = manager.kill(ctx.session.backgroundJobOwnerId, id)
             ?: return ToolResult("Background job not found: $id", isError = true)
         return ToolResult(result)
     }
