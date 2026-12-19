@@ -13,7 +13,7 @@ DroidAgent is an open-source AI agent that runs natively on Android. It is built
 - **Author**: [muzhou07](https://github.com/muzhou07)
 - **Repository**: [muzhou07/DroidAgent](https://github.com/muzhou07/DroidAgent)
 - **Package**: `com.muzhou.droidagent`
-- **Version**: `1.4.3`
+- **Version**: `1.5.0`
 - **Requirements**: Android 8.0 (API 26) and above
 - **License**: MIT
 
@@ -36,6 +36,10 @@ UI and interaction are inspired by DeepSeek's [chat-demo](https://github.com/dee
 | Language | Agent settings |
 | --- | --- |
 | ![Language](docs/screenshots/language.png) | ![Agent settings](docs/screenshots/agent.png) |
+
+| Custom subagents | Subagent editor |
+| --- | --- |
+| ![Custom subagents](docs/screenshots/subagents.png) | ![Subagent editor](docs/screenshots/subagent-editor.png) |
 
 | First launch | Model setup |
 | --- | --- |
@@ -67,12 +71,12 @@ Screenshots are illustrative; layout and version details may vary by device and 
 - Requests time out after 12 minutes of inactivity so long tasks cannot hang forever.
 - Per-turn token usage and latency; the composer footer shows rounds, steps, tok/s, cache hit, and context usage.
 - Attachments support images (data URL) and text/code files.
-- Web search prefers Tavily, falling back to Bing / DuckDuckGo. The model extracts keywords from the conversation and composes short queries itself (paragraph-length queries are rejected), results are deduplicated and ranked by keyword overlap, and snippets are capped so pages of text do not flood the context; fetching retries, follows redirects, detects encoding, and extracts the main content.
+- Web search prefers Tavily, falling back to Bing / DuckDuckGo and WebView result pages. The model extracts keywords and composes short queries itself (paragraph-length queries are rejected), results are deduplicated and ranked by keyword overlap, and snippets are capped; fetching retries, follows redirects, detects encoding, extracts the main content, and falls back to WebView rendering.
 - Markdown rendering with headings, lists, quotes, tables, links, inline code, and syntax highlighting.
 - Context is summarized automatically near the window limit, keeping recent messages.
 - Long sessions use SQLite WAL, transactional writes, and background row building; cold start does not scan every session.
 - A "scroll to bottom" button appears while reading history.
-- Dark, light, and follow-system themes; settings save instantly.
+- Dark, light, and follow-system themes; ordinary settings save instantly.
 - UI language: follow system / Simplified Chinese / English, switched in Settings → App → Language and applied immediately.
 - Immersive system bars: content extends behind the status and navigation bars; lists and fixed bottom bars avoid the safe area, for both gesture and three-button navigation.
 - Tool management has search over display name, callable name, and description; MCP tools show the server and the original tool name.
@@ -93,7 +97,7 @@ Screenshots are illustrative; layout and version details may vary by device and 
 | `job_list` | List background jobs of this session | No |
 | `job_output` | Read incremental output of a background job | No |
 | `job_kill` | Terminate a background job | Yes |
-| `web_search` | DuckDuckGo / Tavily search | No |
+| `web_search` | Tavily / Bing / DuckDuckGo / WebView search | No |
 | `web_fetch` | Fetch a page and extract the main content | No |
 | `todo_write` | Update the task list | No |
 | `task` | Start a subagent | No (approvals still apply inside) |
@@ -141,8 +145,15 @@ Settings → Agent → Tool management toggles each built-in tool and every tool
 
 ### Subagents
 
-- The `task` tool starts a subagent with its own context, useful for code exploration and batch analysis.
-- Two levels of nesting; workspaces, MCP, and approval policy are shared while conversation history stays separate.
+- The `task` tool starts a subagent with its own context. The main agent prioritizes a specialist whose purpose matches the task. Otherwise it uses the general subagent.
+- **Custom subagents** is on by default under Settings → Agent → Subagents. Turn it off to use only the built-in general subagent on subsequent requests. The management row slides out of view. Turn the switch back on to edit saved profiles. Parallel execution settings stay unchanged.
+- **Manage profiles** supports up to 20 profiles with a name, purpose description, system prompt, and model. Use the switch beside each specialist to exclude it from future requests without deleting its settings. The model follows the caller by default or can use a model from another enabled provider configured under Models & API.
+- The general subagent follows the caller by default. You can pin its model or let the main model choose an enabled model per task. An omitted choice inherits the caller model. General settings save immediately and are suspended when customization is off.
+- Enter a unique name and purpose for a specialist. Tap **Save** or choose whether to save or discard changes when leaving. When you select another provider, it receives delegated tasks and tool results. Custom headers for the main provider stay with that provider.
+- Set reasoning effort separately in each profile. With Auto, the main agent chooses the effort for each task via `reasoning_effort`. If omitted, the caller’s effort carries over. A fixed profile setting always takes precedence. None, Low, High and Max send an explicit request. Some models may reject unsupported levels.
+- The main agent sees only names and purpose descriptions when choosing a delegate. Custom instructions load only in that subagent, and the main agent's task prompt stays a user message instead of being merged into the system prompt.
+- Set each subagent to Action, Plan, or let the main agent choose per task. A caller in Plan mode can delegate only in Plan mode. Subagents inherit the workspace, MCP servers, tool switches, approvals, concurrency and cancellation policy. An unavailable explicit model fails with an error.
+- Subagents can nest up to two levels with isolated history. Task cards show a single-line summary. Expand a card to see the full model name, reasoning effort, Plan / Action mode and token count.
 - Parallel subagents: Settings → Agent → Subagents enables concurrent `task` execution and sets the limit (default 3, no upper bound). Approval requests from parallel subagents are queued one at a time.
 
 ## Architecture
@@ -156,7 +167,7 @@ app/                     Android UI and app layer
   ui/files, ui/terminal  File manager, editor, terminal
   ui/drawer              Session tree in the drawer
   ui/workspace           Workspace picker and creation
-  data                   Settings, crypto, SQLite session store, AgentRunner
+  data                   Settings, crypto, SQLite session/subagent store, AgentRunner
   data/workspace         Android SAF file system and workspace factory
   data/shell             Built-in / Termux shell implementations
 
@@ -251,7 +262,7 @@ Current coverage:
    - OpenAI: `https://api.openai.com/v1` + `gpt-4o`
    - Ollama: `http://<lan-ip>:11434/v1` + model name
 2. Pick a permission mode; "Ask" is recommended for first use.
-3. Manage workspaces in the drawer; tap `+` on a workspace row to start a session there.
+3. Tap `+` on a workspace row to start a session there. The trash button removes a workspace with no sessions and keeps its files. The default workspace is always available.
 4. Describe the task in the composer; the agent calls tools and asks for approval as needed.
 5. Use the folder icon for files and the terminal icon for commands.
 
@@ -275,9 +286,12 @@ It connects on save, and tools appear as `mcp_<tool>` (for example `mcp_filesyst
 - Links in chat can trigger arbitrary URI schemes; check the source before tapping.
 - Long background jobs are subject to Android battery policies; keeping the app in the foreground is recommended.
 - Termux needs `allow-external-apps=true`, shared-storage access, and the `RUN_COMMAND` permission; otherwise the built-in shell is used.
+- A custom subagent prompt defines working style but is not a security sandbox; use global Read only or Plan mode when reads must be enforced.
+- Context-window differences between models still use the global context-window setting, and subagent intermediate messages are not yet stored as separate child sessions.
 
 ## Verification
 
+- The v1.5.0 suite has 107 tests. It covers database upgrades from v3–v7 to v8, workspace removal with files preserved, subagent settings and card persistence, named delegation, and isolation of custom headers across providers.
 - End-to-end tested on an Android 15 emulator (1080×1920): chat, tool calls, approvals, file writes, shell, MCP, subagents, attachments, web fetching.
 - File operations and shell work in local, shared-storage, and SAF workspaces.
 - Cold start reuses the last workspace; Termux returns exit code 0 for `echo OK` in a shared workspace.
@@ -289,7 +303,7 @@ It connects on save, and tools appear as `mcp_<tool>` (for example `mcp_filesyst
 
 - [AGENTS.md](AGENTS.md): development guide, code structure, constraints, release process.
 - [SECURITY.md](SECURITY.md): security policy, vulnerability reporting, known risks.
-- [docs/RELEASE_NOTES_v1.4.3.md](docs/RELEASE_NOTES_v1.4.3.md): v1.4.3 release notes.
+- [docs/RELEASE_NOTES_v1.5.0.md](docs/RELEASE_NOTES_v1.5.0.md): v1.5.0 release notes.
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): third-party licenses.
 
 ## Upstream and credits

@@ -4,6 +4,7 @@ import com.muzhou.droidagent.agent.workspace.Workspace
 import com.muzhou.droidagent.agent.workspace.WorkspaceKind
 import com.muzhou.droidagent.R
 import com.muzhou.droidagent.ui.chat.ChatUiState
+import com.muzhou.droidagent.ui.components.MiuixDeleteDialog
 import com.muzhou.droidagent.ui.components.MiuixTextField
 import com.muzhou.droidagent.ui.components.MiuixWindowDialog
 import com.muzhou.droidagent.ui.theme.DsTheme
@@ -75,7 +76,9 @@ fun WorkspaceSheet(
     val colors = DsTheme.colors
     val context = LocalContext.current
     var createKind by remember { mutableStateOf<CreateKind?>(null) }
+    var workspaceToDelete by remember { mutableStateOf<Workspace?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var showDeleteError by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val safPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -150,7 +153,7 @@ fun WorkspaceSheet(
                     WorkspaceRow(
                         workspace = workspace,
                         selected = workspace.id == state.workspace?.id,
-                        onDelete = if (workspace.id == "default") null else ({ onDelete(workspace.id) }),
+                        onDelete = if (workspace.id == "default") null else ({ workspaceToDelete = workspace }),
                     )
                 }
             }
@@ -176,11 +179,24 @@ fun WorkspaceSheet(
                     modifier = Modifier.weight(1f),
                 ) { safPicker.launch(null) }
             }
-            notice?.let {
+            (notice ?: state.error.takeIf { showDeleteError })?.let {
                 Spacer(Modifier.size(10.dp))
                 Text(it, fontSize = 11.sp, color = colors.warning)
             }
         }
+    }
+
+    workspaceToDelete?.let { workspace ->
+        WorkspaceDeleteDialog(
+            workspace = workspace,
+            onDismissRequest = { workspaceToDelete = null },
+            onConfirm = {
+                workspaceToDelete = null
+                notice = null
+                showDeleteError = true
+                onDelete(workspace.id)
+            },
+        )
     }
 
     createKind?.let { kind ->
@@ -213,6 +229,20 @@ fun WorkspaceSheet(
             )
         }
     }
+}
+
+@Composable
+internal fun WorkspaceDeleteDialog(
+    workspace: Workspace,
+    onDismissRequest: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    MiuixDeleteDialog(
+        title = stringResource(R.string.ws_delete),
+        message = stringResource(R.string.ws_delete_message, workspaceDisplayName(workspace)),
+        onDismissRequest = onDismissRequest,
+        onConfirm = onConfirm,
+    )
 }
 
 @Composable

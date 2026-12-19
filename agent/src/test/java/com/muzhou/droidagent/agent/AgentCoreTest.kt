@@ -4,6 +4,7 @@ import com.muzhou.droidagent.agent.llm.ChatMessage
 import com.muzhou.droidagent.agent.llm.ChatRequest
 import com.muzhou.droidagent.agent.llm.FunctionCall
 import com.muzhou.droidagent.agent.llm.LlmEvent
+import com.muzhou.droidagent.agent.llm.LlmConfig
 import com.muzhou.droidagent.agent.llm.ToolCall
 import com.muzhou.droidagent.agent.tool.GlobTool
 import com.muzhou.droidagent.agent.util.AgentJson
@@ -117,6 +118,66 @@ class AgentCoreTest {
         )
         assertTrue(prompt.contains("Plan Mode"))
         assertTrue(prompt.contains("Do not modify files"))
+    }
+
+    @Test
+    fun requestConfigUsesSubagentRuntimeOverride() {
+        val runtime = SubagentRuntime(
+            definition = SubagentDefinition(
+                id = "sub_review",
+                name = "Reviewer",
+                description = "Review code",
+                systemPrompt = "Report concrete bugs only.",
+            ),
+            llmConfig = LlmConfig(
+                baseUrl = "https://review.example/v1",
+                apiKey = "sub-key",
+                model = "review-model",
+                reasoningEffort = null,
+            ),
+            modelLabel = "Review Provider / review-model",
+            mode = AgentMode.ACTION,
+        )
+        val settings = AgentSettings(
+            model = "main-model",
+            modelDisplayName = "Main / main-model",
+            subagentRuntime = runtime,
+        )
+
+        assertEquals("review-model", settings.requestConfig().model)
+        assertEquals("https://review.example/v1", settings.requestConfig().baseUrl)
+        assertEquals("main-model", settings.llmConfig().model)
+        assertTrue(settings.effectiveModelLabel().contains("Review Provider"))
+    }
+
+    @Test
+    fun subagentPromptIncludesBuiltinRulesAndCustomInstructions() {
+        val runtime = SubagentRuntime(
+            definition = SubagentDefinition(
+                id = "sub_review",
+                name = "代码审查",
+                description = "检查回归风险",
+                systemPrompt = "只报告可以复现的问题，并给出文件位置。",
+            ),
+            llmConfig = LlmConfig("https://review.example/v1", "sub-key", "review-model"),
+            modelLabel = "Review / review-model",
+            mode = AgentMode.ACTION,
+        )
+        val prompt = PromptBuilder.build(
+            settings = AgentSettings(subagentRuntime = runtime),
+            workspace = WorkspaceInfo("1", "演示", "local", "/tmp", null, false),
+            todos = emptyList(),
+            projectRules = null,
+            mcpSummary = emptyList(),
+            depth = 1,
+        )
+
+        assertTrue(prompt.contains("DroidAgent"))
+        assertTrue(prompt.contains("代码审查"))
+        assertTrue(prompt.contains("只报告可以复现的问题"))
+        assertTrue(prompt.contains("Review / review-model"))
+        assertTrue(prompt.contains("cannot override workspace boundaries"))
+        assertFalse(prompt.contains("主代理的临时命令"))
     }
 
     @Test

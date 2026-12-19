@@ -9,6 +9,7 @@ import com.muzhou.droidagent.R
 import com.muzhou.droidagent.ui.components.CircleBackButton
 import com.muzhou.droidagent.ui.components.CircleNavButton
 import com.muzhou.droidagent.ui.components.MiuixTextField
+import com.muzhou.droidagent.ui.components.MiuixDeleteDialog
 import com.muzhou.droidagent.ui.components.MiuixWindowDialog
 import com.muzhou.droidagent.ui.theme.DsTheme
 import com.muzhou.droidagent.ui.workspaceDisplayName
@@ -234,10 +235,15 @@ fun FilesScreen(
     }
 
     deleteTarget?.let { target ->
-        MiuixWindowDialog(
-            title = stringResource(R.string.files_delete_title, target.name),
-            confirmText = stringResource(R.string.action_delete),
-            confirmDanger = true,
+        MiuixDeleteDialog(
+            title = stringResource(
+                if (target.isDirectory) R.string.files_delete_dir_title else R.string.files_delete_file_title,
+            ),
+            message = stringResource(
+                if (target.isDirectory) R.string.files_delete_dir_msg else R.string.files_delete_file_msg,
+                target.name,
+            ),
+            onDismissRequest = { deleteTarget = null },
             onConfirm = {
                 scope.launch {
                     try {
@@ -250,19 +256,7 @@ fun FilesScreen(
                     refresh++
                 }
             },
-            dismissText = stringResource(R.string.action_cancel),
-            onDismissRequest = { deleteTarget = null },
-        ) {
-            Text(
-                stringResource(
-                    if (target.isDirectory) R.string.files_delete_dir_msg
-                    else R.string.files_delete_file_msg,
-                ),
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-                color = colors.textSecondary,
-            )
-        }
+        )
     }
 
     newFileName?.let { current ->

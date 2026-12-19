@@ -3,6 +3,7 @@ package com.muzhou.droidagent.ui.settings
 import com.muzhou.droidagent.agent.mcp.McpServerConfig
 import com.muzhou.droidagent.data.AppContainer
 import com.muzhou.droidagent.data.AppSettings
+import com.muzhou.droidagent.data.SubagentProfile
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -29,12 +30,18 @@ class SettingsViewModel(
 
     private val _mcpServers = MutableStateFlow<List<McpServerConfig>>(emptyList())
     val mcpServers: StateFlow<List<McpServerConfig>> = _mcpServers.asStateFlow()
+    private val _subagentProfiles = MutableStateFlow<List<SubagentProfile>>(emptyList())
+    val subagentProfiles: StateFlow<List<SubagentProfile>> = _subagentProfiles.asStateFlow()
     private val _saveError = MutableStateFlow(false)
     val saveError: StateFlow<Boolean> = _saveError.asStateFlow()
     private var saveJob: Job? = null
 
+    // Serialize edits, deletion and list refreshes in UI order.
+    private val profileIo = Dispatchers.IO.limitedParallelism(1)
+
     init {
         reloadServerList()
+        updateProfiles {}
     }
 
     fun saveSettings(settings: AppSettings, immediate: Boolean = false) {
@@ -84,6 +91,38 @@ class SettingsViewModel(
 
     fun reloadMcp() {
         container.refreshMcp()
+    }
+
+    suspend fun saveSubagent(profile: SubagentProfile): Boolean = withContext(profileIo) {
+        try {
+            container.db.saveSubagentProfile(profile)
+            _subagentProfiles.value = container.db.listSubagentProfiles()
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            _saveError.value = true
+            false
+        }
+    }
+
+    fun setSubagentEnabled(id: String, enabled: Boolean) = updateProfiles {
+        container.db.setSubagentEnabled(id, enabled)
+    }
+
+    fun deleteSubagent(id: String) = updateProfiles { container.db.deleteSubagentProfile(id) }
+
+    private fun updateProfiles(change: () -> Unit) {
+        viewModelScope.launch(profileIo) {
+            try {
+                change()
+                _subagentProfiles.value = container.db.listSubagentProfiles()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _saveError.value = true
+            }
+        }
     }
 
     private fun reloadServerList() {

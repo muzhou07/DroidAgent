@@ -9,13 +9,14 @@ import com.muzhou.droidagent.data.activeModelName
 import com.muzhou.droidagent.data.activeProvider
 import com.muzhou.droidagent.data.normalizeActiveProvider
 import com.muzhou.droidagent.ui.components.MiuixSlider
-import com.muzhou.droidagent.ui.components.MiuixWindowDialog
+import com.muzhou.droidagent.ui.components.MiuixDeleteDialog
 import com.muzhou.droidagent.ui.reasoningEffortLabel
 import com.muzhou.droidagent.ui.safeBottomPadding
 import com.muzhou.droidagent.ui.theme.DsTheme
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -66,6 +67,8 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.platform.LocalFocusManager
+import com.muzhou.droidagent.ui.settings.components.AnimatedSettingsDetails
 import com.muzhou.droidagent.ui.settings.components.SectionLabel
 import com.muzhou.droidagent.ui.settings.components.SettingsField
 import com.muzhou.droidagent.ui.settings.components.SettingsGroup
@@ -80,6 +83,7 @@ internal fun ModelSettingsPage(
     onToggleAdvanced: () -> Unit,
 ) {
     val colors = DsTheme.colors
+    val focusManager = LocalFocusManager.current
     var showModelPicker by remember { mutableStateOf(false) }
     var editingProvider by remember { mutableStateOf<ModelProvider?>(null) }
     var creatingProvider by remember { mutableStateOf(false) }
@@ -220,61 +224,18 @@ internal fun ModelSettingsPage(
             }
         }
 
-        SectionLabel(stringResource(R.string.reasoning_effort))
-        SettingsGroup(padding = 14.dp) {
-            val selectedBackground = if (colors.dark) Color.White.copy(alpha = 0.14f) else colors.layer
-            val selectedIndex = ReasoningEffort.entries.indexOf(draft.reasoningEffort).coerceAtLeast(0)
-            val animatedIndex by animateFloatAsState(
-                targetValue = selectedIndex.toFloat(),
-                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                label = "reasoningEffort",
-            )
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(42.dp)
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(colors.card)
-                    .padding(3.dp),
-            ) {
-                val segmentWidth = maxWidth / ReasoningEffort.entries.size
-                Box(
-                    modifier = Modifier
-                        .graphicsLayer {
-                            translationX = segmentWidth.toPx() * animatedIndex
-                        }
-                        .width(segmentWidth)
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(selectedBackground),
-                )
-                Row(Modifier.fillMaxSize()) {
-                    ReasoningEffort.entries.forEach { effort ->
-                        val selected = draft.reasoningEffort == effort
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(36.dp)
-                                .clickable { onChange(draft.copy(reasoningEffort = effort)) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = reasoningEffortLabel(effort),
-                                fontSize = 12.5.sp,
-                                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                                color = if (selected) colors.textPrimary else colors.textSecondary,
-                            )
-                        }
-                    }
-                }
-            }
+        ReasoningEffortSelector(draft.reasoningEffort) { effort ->
+            if (effort != null) onChange(draft.copy(reasoningEffort = effort))
         }
         SectionLabel(stringResource(R.string.advanced))
         SettingsGroup(padding = 14.dp) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onToggleAdvanced),
+                    .clickable {
+                        if (advanced) focusManager.clearFocus()
+                        onToggleAdvanced()
+                    },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -290,7 +251,7 @@ internal fun ModelSettingsPage(
                     modifier = Modifier.size(18.dp),
                 )
             }
-            if (advanced) {
+            AnimatedSettingsDetails(visible = advanced, label = "modelAdvanced") {
                 Text(
                     "${stringResource(R.string.temperature)}: ${"%.2f".format(draft.temperature)}",
                     fontSize = 12.sp,
@@ -368,24 +329,16 @@ internal fun ModelSettingsPage(
     }
 
     providerToDelete?.let { target ->
-        MiuixWindowDialog(
+        MiuixDeleteDialog(
             title = stringResource(R.string.provider_delete),
-            confirmText = stringResource(R.string.action_delete),
+            message = stringResource(R.string.provider_delete_confirm, target.name),
+            onDismissRequest = { providerToDelete = null },
             onConfirm = {
                 val providers = draft.providers.filterNot { it.id == target.id }
                 onChange(draft.copy(providers = providers).normalizeActiveProvider())
                 providerToDelete = null
             },
-            dismissText = stringResource(R.string.action_cancel),
-            onDismissRequest = { providerToDelete = null },
-        ) {
-            Text(
-                stringResource(R.string.provider_delete_confirm),
-                fontSize = 12.5.sp,
-                lineHeight = 18.sp,
-                color = DsTheme.colors.textSecondary,
-            )
-        }
+        )
     }
 }
 
@@ -464,3 +417,70 @@ private fun ProviderRow(
     }
 }
 
+@Composable
+internal fun ReasoningEffortSelector(
+    current: ReasoningEffort?,
+    allowAuto: Boolean = false,
+    onSelect: (ReasoningEffort?) -> Unit,
+) {
+    SectionLabel(stringResource(R.string.reasoning_effort))
+    SettingsGroup(padding = 14.dp) {
+        ReasoningEffortControl(current, allowAuto, onSelect)
+    }
+}
+
+@Composable
+internal fun ReasoningEffortControl(
+    current: ReasoningEffort?,
+    allowAuto: Boolean,
+    onSelect: (ReasoningEffort?) -> Unit,
+) {
+    val colors = DsTheme.colors
+    val options = if (allowAuto) listOf(null) + ReasoningEffort.entries else ReasoningEffort.entries
+    val selectedBackground = if (colors.dark) Color.White.copy(alpha = 0.14f) else colors.layer
+    val selectedIndex = options.indexOf(current).coerceAtLeast(0)
+    val animatedIndex by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "reasoningEffort",
+    )
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(42.dp)
+            .clip(RoundedCornerShape(15.dp))
+            .background(colors.card)
+            .padding(3.dp),
+    ) {
+        val segmentWidth = maxWidth / options.size
+        Box(
+            modifier = Modifier
+                .graphicsLayer {
+                    translationX = segmentWidth.toPx() * animatedIndex
+                }
+                .width(segmentWidth)
+                .height(36.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(selectedBackground),
+        )
+        Row(Modifier.fillMaxSize()) {
+            options.forEach { effort ->
+                val selected = current == effort
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp)
+                        .selectable(selected = selected, onClick = { onSelect(effort) }),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (effort == null) stringResource(R.string.subagent_effort_auto) else reasoningEffortLabel(effort),
+                        fontSize = 12.5.sp,
+                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                        color = if (selected) colors.textPrimary else colors.textSecondary,
+                    )
+                }
+            }
+        }
+    }
+}

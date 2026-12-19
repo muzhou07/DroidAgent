@@ -22,7 +22,7 @@ DroidAgent 只做一件事：把 AI Agent 以原生 Android 应用的方式做�
 
 - **形态**：原生 Android 应用，Kotlin + Jetpack Compose，不使用 Node、React Native；WebView 仅用于网页搜索/抓取兜底，不用于应用 UI。
 - **包名**：`com.muzhou.droidagent`；Debug 变体为 `com.muzhou.droidagent.debug`。
-- **版本**：`1.4.3`（versionCode 10）。
+- **版本**：`1.5.0`（versionCode 11）。
 - **SDK**：`minSdk 26`、`targetSdk 35`、`compileSdk 35`。
 - **工具链**：JDK 17、Gradle 8.9、AGP 8.7.3、Kotlin 2.0.21。
 - **模块**：
@@ -41,7 +41,7 @@ DroidAgent 只做一件事：把 AI Agent 以原生 Android 应用的方式做�
 3. 输入区保持附件、思考强度切换与“模型与 API”快捷入口。
 4. 模型/网络错误以 `note_error` 消息**持久化到会话**，红色左对齐显示，且**不进入模型上下文**。
 5. 思考过程默认折叠：当前推理自动展开；用户可同时展开多个，手动展开的块在下一轮或结束后保持。
-6. 设置项**实时保存**，没有“保存”按钮；设置子页保留左右滑动过渡。
+6. 普通设置项**实时保存**。专用子代理新增和编辑使用右上角保存按钮，未保存退出时用 MiuixWindowDialog 提示保存或放弃，弹窗内按系统返回键继续编辑；设置子页保留左右滑动过渡。
 7. 审批语义保持现状：
    - 三种模式：`ASK` / `AUTO` / `READ_ONLY`。
    - `ASK` 下所有 `mutating` 工具逐次弹窗，可勾选“本会话始终允许”（Shell/删除同样适用）。
@@ -85,8 +85,8 @@ app/src/main/java/com/muzhou/droidagent/
 ### 关键数据
 
 - DataStore：`droidagent_settings`，包含 `api_key`、`tavily_key`、`extra_headers`、`agent_mode`、`last_workspace_id`、`onboarding_done` 等。
-- SQLite：`droidagent.db`，当前 `DB_VERSION = 4`，启用 WAL。
-- 表：`sessions`、`messages`、`workspaces`、`mcp_servers`。
+- SQLite：`droidagent.db`，当前 `DB_VERSION = 8`，启用 WAL。
+- 表：`sessions`、`messages`、`workspaces`、`mcp_servers`、`subagent_profiles`。
 - 密钥：`SecretCrypto` 使用 Android Keystore（AES/GCM，别名 `droidagent_secret_key_v1`），存储格式 `v1:<Base64(IV+密文)>`。
 
 ## 4. 关键流程
@@ -107,6 +107,17 @@ app/src/main/java/com/muzhou/droidagent/
 - Tavily Key 不在引导中配置，保留在 设置 → Agent 设置。
 - Termux（可选）夹在提供商与权限之间：展示安装状态、RUN_COMMAND 权限状态，提供下载入口、授权按钮、可复制的 `termux-setup-storage` 与 `allow-external-apps` 命令，以及启用开关；状态可手动重新检测。
 - 所有新文案同时在 `values/strings.xml` 与 `values-zh/strings.xml` 中维护。
+
+### 自定义子代理
+
+- 自定义子代理总开关 `custom_subagents_enabled` 默认开启。关闭后保留配置并收起管理入口，从下一次请求起仅提供跟随调用方的内置通用子代理，不影响并发设置。
+- 主代理按作用简介优先选择匹配的专用子代理。无匹配时省略 `subagent`，使用内置通用子代理。通用模型默认跟随调用方，也可固定或让主模型从已启用模型中按次选择。只有选择模式提供 `general_model` 枚举，省略时跟随调用方。通用模型和思考强度通过 DataStore 即时保存。
+- 用户在 设置 → Agent 设置 → 子代理 → 管理自定义子代理 中增删改配置。字段包含名称、作用简介、模型、思考强度、模式和系统提示词。
+- 模型留空表示跟随调用方；显式模型从已有 `ModelProvider` 解析，API Key 不复制。显式模型不可用时任务失败，不静默回退主模型。
+- 主代理只把名称与作用简介放进 `task` 工具目录；用户系统提示词只在对应子代理运行时进入系统提示词。
+- 主代理传入的任务命令保持第一条 `user` 消息，不拼入系统提示词。
+- 子代理继承工作区、工具、MCP、审批、并发、嵌套深度与取消策略。通用和专用子代理可固定 Action 或 Plan，也可由调用方通过 `task.mode` 决定。省略时沿用调用方模式。Plan 调用方的子代理也只能以 Plan 运行。自定义提示词不能扩大权限。
+- `subagent_profiles` 在数据库 v5 中创建，v6 新增可空的 reasoning_effort 列，v7 新增 enabled 列（默认启用），v8 新增可空的 agent_mode 列（默认由主代理决定）。每个专用子代理可以单独停用，开关即时保存，不覆盖其他字段。已停用项保留在管理页，不能进入工具目录或被调用。「新增子代理」始终在列表顶部，系统提示词不得显示占位文案。思考强度空值表示自动（主代理通过 task.reasoning_effort 选择，未指定时继承调用方当前强度，手动档位优先），none 是显式档位。不要破坏已有会话、工作区和 MCP 数据。
 
 ### 审批
 - 审批入口在 `AgentLoop.executeTool()`。
@@ -129,6 +140,7 @@ app/src/main/java/com/muzhou/droidagent/
 
 ### 工作区与 Shell
 - `WorkspaceKind`：`LOCAL`、`EXTERNAL`、`SAF`。
+- 删除工作区必须经确认。默认工作区和仍有关联会话的工作区受保护。移除登记时保留磁盘文件。
 - 本地 VFS 使用 canonical path 防路径穿越；符号链接不得越界，删除/重命名 symlink 只操作链接本身，递归删除不跟随 symlink。
 - Shell：`ShellProvider` 根据工作区选择 `LocalShellExecutor` 或 `TermuxShellExecutor`。
 - Termux 需要 `allow-external-apps=true`、`termux-setup-storage`、`RUN_COMMAND` 权限；未满足时返回明确提示，不静默等待。
@@ -164,7 +176,7 @@ app/src/main/java/com/muzhou/droidagent/
 1. `AppSettings` 增加字段，`toAgentSettings()` 按需映射。
 2. `SettingsRepository` 增加 DataStore key、读取、保存。
 3. 敏感值必须走 `SecretCrypto`。
-4. `SettingsViewModel.saveSettings()` 自动保存；不引入手动保存按钮。
+4. `SettingsViewModel.saveSettings()` 自动保存普通设置。专用子代理草稿通过独立的显式保存流程写入 SQLite。
 5. 设置页放在对应分组子页，保持 Miuix 输入框/滑块风格。
 
 ### 数据库变更
@@ -174,6 +186,9 @@ app/src/main/java/com/muzhou/droidagent/
 4. 写入使用事务。
 
 ### UI 约定
+
+- 设置页由页面持有草稿，子项通过 `onChange(draft.copy(...))` 回传变更。开关或折叠行控制的二级设置项在 `SettingsGroup` 内复用 `ui/settings/components/SettingsComponents.kt` 的 `AnimatedSettingsDetails`。将从属分隔线、控件和说明放在同一动画块，开关关闭时立即禁用交互，收起时保留原值。参考 `AgentSettingsPage.kt` 的自定义子代理与并发执行、`ModelSettingsPage.kt` 的高级设置。
+- 设置页优先用短标签和输入示例说明用途，避免重复标题、实现细节和常驻说明段落。必要的风险提示紧邻相关控件，按需显示。
 - 中文文案，表达简洁，避免空泛描述。
 - 错误统一使用会话内红色消息。
 - 思考内容默认折叠；当前推理自动展开，允许同时展开多个。
@@ -230,7 +245,7 @@ keyPassword=******
 ### 发布检查
 1. 更新 `README.md`（英文主文档）与 `README_zh.md`（中文）的功能、限制与测试覆盖。
 2. 更新 `SECURITY.md`（安全相关改动）。
-3. 更新 `docs/RELEASE_NOTES_v1.4.3.md`（用户可见改动、产物、签名指纹）。
+3. 更新对应版本的 `docs/RELEASE_NOTES_vX.Y.Z.md`（用户可见改动、产物、签名指纹）。
 4. 更新 `THIRD_PARTY_NOTICES.md`（新增依赖/参考项目）。
 5. 更新截图（UI 改动）。
 6. 确认 `git status` 不包含密钥、APK、日志、数据库。
@@ -255,7 +270,7 @@ keyPassword=******
 - `README.md`：英文主文档（功能、构建、测试、限制、用法）
 - `README_zh.md`：中文版 README，与英文版保持同步
 - `SECURITY.md`：安全设计、已知风险、报告渠道
-- `docs/RELEASE_NOTES_v1.4.3.md`：版本说明与产物
+- `docs/RELEASE_NOTES_v1.5.0.md`：当前版本说明与产物
 - `THIRD_PARTY_NOTICES.md`：依赖与参考项目
 - `AGENTS.md`：开发流程、约束、命令
 - `docs/screenshots/`：UI 变化

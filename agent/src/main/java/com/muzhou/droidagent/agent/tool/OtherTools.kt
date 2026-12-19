@@ -1,7 +1,10 @@
 package com.muzhou.droidagent.agent.tool
 
 import com.muzhou.droidagent.agent.AgentEvent
+import com.muzhou.droidagent.agent.AgentMode
+import com.muzhou.droidagent.agent.ReasoningEffort
 import com.muzhou.droidagent.agent.TodoItem
+import com.muzhou.droidagent.agent.util.oneLine
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -105,16 +108,72 @@ class TodoWriteTool : AgentTool {
     }
 }
 
-class TaskTool : AgentTool {
+class TaskTool(
+    private val targets: List<SubagentTarget> = emptyList(),
+    private val generalModels: List<String> = emptyList(),
+    private val allowModeSelection: Boolean = false,
+) : AgentTool {
     override val name = "task"
-    override val description =
-        "Start a subagent to handle an independent subtask (code exploration, batch analysis, etc.). It uses its own context and returns a result summary." +
-            " Use it for subtasks that can run in parallel or carry a lot of context; do not use it in place of simple file reads."
-    override val parameters = Schemas.objectSchema(
-        mapOf(
-            "description" to Schemas.string("Short task title (3-8 words)"),
-            "prompt" to Schemas.string("Full task instructions for the subagent, including background, goals, and expected output"),
-        ),
+    override val description: String = buildString {
+        append(
+            "Start a subagent to handle an independent subtask (code exploration, batch analysis, etc.). " +
+                "It uses its own context and returns a result summary. Use it for subtasks that can run in parallel " +
+                "or carry a lot of context; do not use it in place of simple file reads.",
+        )
+        if (targets.isNotEmpty()) {
+            append(" Compare the task with the listed specialties. Always choose the best matching specialist by exact name if one fits. Otherwise omit subagent to use the general agent.")
+            append(" Available custom subagents:")
+            targets.forEach { target ->
+                append("\n- ")
+                    .append(target.name)
+                    .append(": ")
+                    .append(target.description.oneLine(200))
+            }
+        }
+    }
+
+    override val parameters: JsonObject = Schemas.objectSchema(
+        buildMap {
+            put("description", Schemas.string("Short task title (3-8 words)"))
+            put("prompt", Schemas.string("Full task instructions for the subagent, including background, goals, and expected output"))
+            put(
+                "reasoning_effort",
+                Schemas.string(
+                    "Choose effort based on complexity. Prefer low for simple tasks. " +
+                        "Omit to inherit your current effort. Fixed user settings take precedence.",
+                    enum = ReasoningEffort.entries.map { it.apiValue },
+                ),
+            )
+            if (generalModels.isNotEmpty()) {
+                put(
+                    "general_model",
+                    Schemas.string(
+                        "For the general agent only, choose a suitable text model for this task. " +
+                            "Prefer economical models for simple tasks. Omit to keep the caller model.",
+                        enum = generalModels,
+                    ),
+                )
+            }
+            if (allowModeSelection) {
+                put(
+                    "mode",
+                    Schemas.string(
+                        "For subagents whose mode is chosen by the caller, use plan for read-only investigation " +
+                            "or action for implementation. Omit to inherit your mode. Fixed user settings take precedence.",
+                        enum = AgentMode.entries.map { it.apiValue },
+                    ),
+                )
+            }
+            if (targets.isNotEmpty()) {
+                put(
+                    "subagent",
+                    Schemas.string(
+                        "Exact name of the custom subagent to use; omit for the built-in general subagent",
+                        enum = targets.map { it.name },
+                    ),
+                )
+            }
+        },
         required = listOf("description", "prompt"),
     )
 
@@ -124,21 +183,64 @@ class TaskTool : AgentTool {
     override suspend fun execute(arguments: JsonObject, ctx: ToolContext): ToolResult {
         val description = arguments.stringArg("description")
         val prompt = arguments.stringArg("prompt")
+        val target = arguments.optionalString("subagent")?.trim()?.takeIf { it.isNotBlank() }
         if (ctx.session.depth >= 2) {
             return ToolResult("Subagent nesting limit reached (2 levels). Complete this task directly.", isError = true)
+        }
+        if (target != null && targets.none { it.name == target }) {
+            return ToolResult(
+                "Unknown subagent: $target. Omit subagent to use the built-in general subagent.",
+                isError = true,
+                summary = "Subagent unavailable",
+            )
+        }
+        val generalModel = if (target == null && generalModels.isNotEmpty()) {
+            arguments.optionalString("general_model")?.also {
+                if (it !in generalModels) return ToolResult("Unknown general_model. Choose a listed model.", isError = true)
+            }
+        } else null
+        val effort = arguments.optionalString("reasoning_effort")?.let { value ->
+            ReasoningEffort.entries.firstOrNull { it.apiValue == value.trim().lowercase() }
+                ?: return ToolResult("Invalid reasoning_effort. Use none, low, high or max.", isError = true)
+        }
+        val mode = if (allowModeSelection && ctx.settings.agentMode == AgentMode.ACTION) {
+            arguments.optionalString("mode")?.let { value ->
+                AgentMode.entries.firstOrNull { it.apiValue == value.trim().lowercase() }
+                    ?: return ToolResult("Invalid mode. Use plan or action.", isError = true)
+            }
+        } else {
+            null
         }
         val runner = ctx.subAgentRunner
             ?: return ToolResult("Subagents are not enabled in this environment.", isError = true)
         return try {
-            val result = runner(SubAgentRequest(description, prompt, ctx.session.depth + 1))
+            val result = runner(
+                SubAgentRequest(
+                    target = target,
+                    description = description,
+                    prompt = prompt,
+                    depth = ctx.session.depth + 1,
+                    reasoningEffort = effort,
+                    generalModel = generalModel,
+                    mode = mode,
+                ),
+            )
+            val runInfo = result.runInfo
+            val outcome = if (result.isError) "failed" else "finished"
             ToolResult(
-                content = "Subagent \"$description\" finished:\n\n" + result.take(60_000),
-                summary = "Subagent finished: $description",
+                content = "Subagent \"${runInfo.agentName}\" (${runInfo.modelLabel}) $outcome \"$description\":\n\n" +
+                    result.content.take(60_000),
+                isError = result.isError,
+                subagentRun = runInfo,
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
-            ToolResult("Subagent failed: ${e.message}", isError = true, summary = "Subagent failed")
+            ToolResult(
+                "Subagent failed: ${e.message ?: e.javaClass.simpleName}",
+                isError = true,
+                summary = "Subagent failed",
+            )
         }
     }
 }

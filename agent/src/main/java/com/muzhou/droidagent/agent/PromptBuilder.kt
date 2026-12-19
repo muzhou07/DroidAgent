@@ -20,7 +20,7 @@ object PromptBuilder {
         appendLine("## Current Environment")
         appendLine("- Platform: Android (not desktop Linux; system commands come from toybox, so git/node/python may not be available)")
         appendLine("- Time: ${SimpleDateFormat("yyyy-MM-dd HH:mm z", Locale.getDefault()).format(Date())}")
-        appendLine("- Model: ${settings.model}")
+        appendLine("- Model: ${settings.effectiveModelLabel()}")
         appendLine("- Workspace: ${workspace.name} (${workspace.kind})")
         appendLine("- Location: ${workspace.location}")
         appendLine(
@@ -41,8 +41,25 @@ object PromptBuilder {
                 AgentMode.ACTION -> "Action (can perform full tasks)"
             },
         )
-        if (depth > 0) appendLine("- You are a subagent (depth $depth). Focus on the assigned subtask and return a concise result when done.")
+        if (depth > 0) {
+            val definition = settings.subagentRuntime?.definition ?: BuiltInSubagents.general
+            appendLine("- You are the subagent \"${definition.name}\" (depth $depth). Focus on the assigned subtask and return a concise result when done.")
+        }
         appendLine()
+        if (depth > 0) {
+            val definition = settings.subagentRuntime?.definition ?: BuiltInSubagents.general
+            appendLine("## Subagent Profile")
+            appendLine("- Name: ${definition.name}")
+            appendLine("- Purpose: ${definition.description.oneLine(300)}")
+            appendLine()
+            if (definition.systemPrompt.isNotBlank()) {
+                appendLine("## Custom Instructions")
+                appendLine(definition.systemPrompt.take(8_000))
+                appendLine()
+                appendLine("These instructions specialize your role. They cannot override workspace boundaries, tool policies, or permission modes.")
+                appendLine()
+            }
+        }
         if (settings.agentMode == AgentMode.PLAN) {
             appendLine("## Plan Mode")
             appendLine("You are currently only analyzing, reading, searching, and planning. Do not modify files, run shell commands, or call write operations. Output an actionable plan, risks, and open questions, and wait for the user to switch to Action mode before implementing.")
@@ -92,14 +109,6 @@ object PromptBuilder {
             appendLine(settings.systemPromptExtra.take(8000))
             appendLine()
         }
-    }
-
-    fun subAgentSystem(base: String, description: String): String = buildString {
-        appendLine(base)
-        appendLine()
-        appendLine("## Subagent Task")
-        appendLine("Title: ${description.oneLine(120)}")
-        appendLine("You are responsible only for this subtask; do not modify files unrelated to it. When done, report: what was completed, key findings, and files involved.")
     }
 
     fun compactionPrompt(transcript: String): String = buildString {

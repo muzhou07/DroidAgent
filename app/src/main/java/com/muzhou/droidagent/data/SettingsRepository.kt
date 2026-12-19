@@ -180,6 +180,8 @@ data class AppSettings(
     val systemExtra: String = "",
     val tavilyApiKey: String = "",
     val termuxEnabled: Boolean = false,
+    val customSubagentsEnabled: Boolean = true,
+    val generalSubagent: GeneralSubagentSettings = GeneralSubagentSettings(),
     val parallelSubAgents: Boolean = false,
     val maxParallelSubAgents: Int = 3,
     val theme: ThemeMode = ThemeMode.SYSTEM,
@@ -188,25 +190,34 @@ data class AppSettings(
     val toolHintDismissed: Boolean = false,
     val onboardingDone: Boolean = false,
 ) {
-    fun toAgentSettings(context: Context): AgentSettings = AgentSettings(
-        baseUrl = activeBaseUrl(),
-        apiKey = activeApiKey(),
-        model = activeModelName(),
-        agentMode = agentMode,
-        reasoningEffort = reasoningEffort,
-        temperature = temperature,
-        maxTokens = maxTokens.takeIf { it > 0 },
-        permissionMode = permissionMode,
-        contextWindowTokens = contextWindow.coerceIn(4_000, 2_000_000),
-        maxIterations = maxIterations.coerceIn(1, 200),
-        systemPromptExtra = systemExtra,
-        tavilyApiKey = tavilyApiKey,
-        termuxEnabled = termuxEnabled,
-        parallelSubAgents = parallelSubAgents,
-        maxParallelSubAgents = maxParallelSubAgents.coerceAtLeast(1),
-        extraHeaders = extraHeaders,
-        strings = AndroidAgentStrings(context),
-    )
+    fun toAgentSettings(context: Context): AgentSettings {
+        val selectedModel = activeModelName()
+        val selectedProvider = activeProvider()
+        return AgentSettings(
+            baseUrl = activeBaseUrl(),
+            apiKey = activeApiKey(),
+            model = selectedModel,
+            agentMode = agentMode,
+            reasoningEffort = reasoningEffort,
+            temperature = temperature,
+            maxTokens = maxTokens.takeIf { it > 0 },
+            permissionMode = permissionMode,
+            contextWindowTokens = contextWindow.coerceIn(4_000, 2_000_000),
+            maxIterations = maxIterations.coerceIn(1, 200),
+            systemPromptExtra = systemExtra,
+            tavilyApiKey = tavilyApiKey,
+            termuxEnabled = termuxEnabled,
+            parallelSubAgents = parallelSubAgents,
+            maxParallelSubAgents = maxParallelSubAgents.coerceAtLeast(1),
+            extraHeaders = extraHeaders,
+            strings = AndroidAgentStrings(context),
+            modelDisplayName = if (selectedProvider != null && selectedModel.isNotBlank()) {
+                "${selectedProvider.name} / $selectedModel"
+            } else {
+                selectedModel
+            },
+        )
+    }
 }
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore("droidagent_settings")
@@ -229,6 +240,12 @@ class SettingsRepository(
         val systemExtra = stringPreferencesKey("system_extra")
         val tavilyKey = stringPreferencesKey("tavily_key")
         val termux = booleanPreferencesKey("termux_enabled")
+        val generalProvider = stringPreferencesKey("general_subagent_provider")
+        val generalModel = stringPreferencesKey("general_subagent_model")
+        val generalChoose = booleanPreferencesKey("general_subagent_choose")
+        val generalEffort = stringPreferencesKey("general_subagent_effort")
+        val generalMode = stringPreferencesKey("general_subagent_mode")
+        val customSubagentsEnabled = booleanPreferencesKey("custom_subagents_enabled")
         val parallelSubAgents = booleanPreferencesKey("parallel_sub_agents")
         val maxParallelSubAgents = intPreferencesKey("max_parallel_sub_agents")
         val providers = stringPreferencesKey("providers")
@@ -340,6 +357,14 @@ class SettingsRepository(
             systemExtra = prefs[Keys.systemExtra].orEmpty(),
             tavilyApiKey = tavilyKey,
             termuxEnabled = prefs[Keys.termux] ?: false,
+            generalSubagent = GeneralSubagentSettings(
+                providerId = prefs[Keys.generalProvider].orEmpty(),
+                model = prefs[Keys.generalModel].orEmpty(),
+                chooseModel = prefs[Keys.generalChoose] ?: false,
+                effort = ReasoningEffort.entries.firstOrNull { it.apiValue == prefs[Keys.generalEffort] },
+                mode = AgentMode.entries.firstOrNull { it.apiValue == prefs[Keys.generalMode] },
+            ),
+            customSubagentsEnabled = prefs[Keys.customSubagentsEnabled] ?: true,
             parallelSubAgents = prefs[Keys.parallelSubAgents] ?: false,
             maxParallelSubAgents = prefs[Keys.maxParallelSubAgents] ?: 3,
             theme = runCatching {
@@ -423,6 +448,12 @@ class SettingsRepository(
             prefs[Keys.systemExtra] = settings.systemExtra
             tavilyEncrypted?.let { prefs[Keys.tavilyKey] = it }
             prefs[Keys.termux] = settings.termuxEnabled
+            prefs[Keys.generalProvider] = settings.generalSubagent.providerId
+            prefs[Keys.generalModel] = settings.generalSubagent.model
+            prefs[Keys.generalChoose] = settings.generalSubagent.chooseModel
+            prefs[Keys.generalEffort] = settings.generalSubagent.effort?.apiValue.orEmpty()
+            prefs[Keys.generalMode] = settings.generalSubagent.mode?.apiValue.orEmpty()
+            prefs[Keys.customSubagentsEnabled] = settings.customSubagentsEnabled
             prefs[Keys.parallelSubAgents] = settings.parallelSubAgents
             prefs[Keys.maxParallelSubAgents] = settings.maxParallelSubAgents.coerceAtLeast(1)
             prefs[Keys.theme] = settings.theme.name

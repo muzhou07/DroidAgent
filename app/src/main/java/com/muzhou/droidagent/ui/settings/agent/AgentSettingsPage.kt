@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.filled.PlayArrow
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.muzhou.droidagent.ui.settings.components.AnimatedSettingsDetails
 import com.muzhou.droidagent.ui.settings.components.SectionLabel
 import com.muzhou.droidagent.ui.settings.components.SettingsField
 import com.muzhou.droidagent.ui.settings.components.SettingsGroup
@@ -55,6 +57,8 @@ internal fun PermissionSettingsPage(
     draft: AppSettings,
     onChange: (AppSettings) -> Unit,
     onTermuxChange: (Boolean) -> Unit,
+    subagentSummary: String,
+    onOpenSubagents: () -> Unit,
 ) {
     val colors = DsTheme.colors
     Column(
@@ -108,31 +112,57 @@ internal fun PermissionSettingsPage(
         }
         SectionLabel(stringResource(R.string.section_subagents))
         SettingsGroup(padding = 6.dp) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
+            SubagentSwitchRow(
+                title = stringResource(R.string.nav_subagents),
+                description = stringResource(R.string.custom_subagents_hint),
+                checked = draft.customSubagentsEnabled,
+                onCheckedChange = { onChange(draft.copy(customSubagentsEnabled = it)) },
+            )
+            AnimatedSettingsDetails(visible = draft.customSubagentsEnabled, label = "manageSubagents") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = draft.customSubagentsEnabled, onClick = onOpenSubagents)
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        stringResource(R.string.parallel_subagents),
+                        stringResource(R.string.manage_subagents),
                         fontSize = 13.sp,
                         color = colors.textPrimary,
+                        modifier = Modifier.weight(1f),
                     )
-                    Text(
-                        stringResource(R.string.parallel_subagents_desc),
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                        color = colors.textTertiary,
+                    if (subagentSummary.isNotBlank()) {
+                        Text(
+                            subagentSummary,
+                            fontSize = 11.sp,
+                            color = colors.textTertiary,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Icon(
+                        Icons.Outlined.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.textTertiary,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
-                Switch(
-                    checked = draft.parallelSubAgents,
-                    onCheckedChange = { onChange(draft.copy(parallelSubAgents = it)) },
-                )
             }
-            if (draft.parallelSubAgents) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .height(1.dp)
+                    .background(colors.border),
+            )
+            SubagentSwitchRow(
+                title = stringResource(R.string.parallel_subagents),
+                description = stringResource(R.string.parallel_subagents_desc),
+                checked = draft.parallelSubAgents,
+                onCheckedChange = { onChange(draft.copy(parallelSubAgents = it)) },
+            )
+            AnimatedSettingsDetails(visible = draft.parallelSubAgents, label = "parallelLimit") {
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -160,7 +190,7 @@ internal fun PermissionSettingsPage(
                                 ),
                             )
                         },
-                        enabled = draft.maxParallelSubAgents > 1,
+                        enabled = draft.parallelSubAgents && draft.maxParallelSubAgents > 1,
                         modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
@@ -186,6 +216,7 @@ internal fun PermissionSettingsPage(
                                 ),
                             )
                         },
+                        enabled = draft.parallelSubAgents,
                         modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
@@ -304,3 +335,36 @@ private fun PermissionRow(mode: PermissionMode, selected: Boolean, onClick: () -
     }
 }
 
+@Composable
+private fun SubagentSwitchRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val colors = DsTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                fontSize = 13.sp,
+                color = colors.textPrimary,
+            )
+            Text(
+                description,
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                color = colors.textTertiary,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+        )
+    }
+}

@@ -6,7 +6,7 @@ DroidAgent 是一个可以读写工作区、执行 Shell 并调用外部 MCP 服
 - 仓库：<https://github.com/muzhou07/DroidAgent>
 
 ## 支持的版本
-仅对最新发布版本提供安全修复，当前为 `v1.4.3`。
+仅对最新发布版本提供安全修复，当前为 `v1.5.0`。
 
 ## 报告漏洞
 优先使用 GitHub 私有漏洞报告：
@@ -26,6 +26,9 @@ DroidAgent 是一个可以读写工作区、执行 Shell 并调用外部 MCP 服
 - WebView 仅用于 `web_search` / `web_fetch` 兜底：只加载 http(s)，不注入 JavaScript bridge，禁用 file/content 访问与混合内容，启用 Safe Browsing，并在每次请求结束后销毁实例。网页内容、搜索查询与页面脚本均视为不可信。
 - `web_fetch` 支持任意 http(s) 地址，包括本机、内网与保留地址。
 - 模型接口支持 HTTP 与 HTTPS；HTTP 不提供传输加密。HTTPS 请求失败时不会自动降级为 HTTP，必须由用户显式配置 `http://` 地址。
+- 通用子代理选择「让主模型为我选择」时，主模型可见已启用的提供商名称和模型名，并可为任务选择其中的模型。子代理使用其他提供商时，主提供商的自定义请求头不会转发。委派的任务文本、读取到的文件内容和工具结果会发送到该提供商的模型接口。自定义提示词只用于细化角色，不能绕过工作区边界、工具策略或审批模式；子代理始终继承当前会话的权限。
+- 自定义子代理名称、作用简介和系统提示词保存在普通 SQLite 配置表中，与聊天记录采用相同保护级别；不要在这些字段中填写 API Key 或其他秘密。
+- Plan 调用方的子代理始终使用 Plan，包括嵌套委派。子代理模式设置继续受只读权限与工具审批约束。
 - MCP 请求头与 URL 由用户配置，请只添加可信服务器。
 - 默认工作区通过 `WorkspaceDocumentsProvider` 注册到系统文件应用，受 `android.permission.MANAGE_DOCUMENTS` 签名权限保护，仅暴露 `filesDir/workspaces/default`，不会暴露其他应用数据或工作区。
 

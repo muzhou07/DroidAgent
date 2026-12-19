@@ -124,6 +124,7 @@ fun DroidAgentRoot(container: AppContainer) {
                     onSelectSession = { chatViewModel.selectSession(it) },
                     onRenameSession = { id, title -> chatViewModel.renameSession(id, title) },
                     onDeleteSession = { chatViewModel.deleteSession(it) },
+                    onDeleteWorkspace = { chatViewModel.deleteWorkspace(it) },
                     onManageWorkspaces = { showWorkspaceSheet = true },
                     onOpenSearch = {
                         if (!searching) {

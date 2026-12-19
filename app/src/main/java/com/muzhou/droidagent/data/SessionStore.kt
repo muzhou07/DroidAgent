@@ -1,5 +1,8 @@
 package com.muzhou.droidagent.data
 
+import com.muzhou.droidagent.agent.AgentMode
+
+import com.muzhou.droidagent.agent.ReasoningEffort
 import com.muzhou.droidagent.agent.llm.ChatMessage
 import com.muzhou.droidagent.agent.llm.Usage
 import com.muzhou.droidagent.agent.mcp.McpServerConfig
@@ -95,6 +98,7 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
             )
             """.trimIndent(),
         )
+        createSubagentProfilesTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -112,6 +116,40 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
             db.execSQL("ALTER TABLE messages ADD COLUMN search_text TEXT NOT NULL DEFAULT ''")
             backfillSearchText(db)
         }
+        if (oldVersion < 5) {
+            createSubagentProfilesTable(db)
+        } else {
+            if (oldVersion < 6) {
+                db.execSQL("ALTER TABLE subagent_profiles ADD COLUMN reasoning_effort TEXT")
+            }
+            if (oldVersion < 7) {
+                db.execSQL("ALTER TABLE subagent_profiles ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
+            }
+            if (oldVersion < 8) {
+                db.execSQL("ALTER TABLE subagent_profiles ADD COLUMN agent_mode TEXT")
+            }
+        }
+    }
+
+    private fun createSubagentProfilesTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS subagent_profiles (
+                id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                system_prompt TEXT NOT NULL DEFAULT '',
+                provider_id TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL DEFAULT '',
+                reasoning_effort TEXT,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                agent_mode TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_subagents_created ON subagent_profiles(created_at ASC)")
     }
 
     private fun backfillSearchText(db: SQLiteDatabase) {
@@ -548,22 +586,14 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
         Unit
     }
 
-    fun deleteWorkspace(id: String) = synchronized(lock) {
-        if (id == "default") return@synchronized
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            db.delete("workspaces", "id = ?", arrayOf(id))
-            db.update(
-                "sessions",
-                ContentValues().apply { put("workspace_id", "default") },
-                "workspace_id = ?",
-                arrayOf(id),
-            )
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
+    /** 仅移除工作区登记，避免改动会话归属或删除磁盘文件。 */
+    fun deleteWorkspace(id: String): Boolean = synchronized(lock) {
+        if (id == "default") return@synchronized false
+        writableDatabase.delete(
+            "workspaces",
+            "id = ? AND NOT EXISTS (SELECT 1 FROM sessions WHERE workspace_id = ?)",
+            arrayOf(id, id),
+        ) > 0
     }
 
     fun listMcpServers(): List<McpServerConfig> = synchronized(lock) {
@@ -655,8 +685,138 @@ class SessionStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
         }
     }
 
+    fun listSubagentProfiles(): List<SubagentProfile> = synchronized(lock) {
+        val result = ArrayList<SubagentProfile>()
+        readableDatabase.query(
+            "subagent_profiles",
+            arrayOf("id", "name", "description", "system_prompt", "provider_id", "model", "reasoning_effort", "enabled", "agent_mode"),
+            null,
+            null,
+            null,
+            null,
+            "created_at ASC, name COLLATE NOCASE ASC",
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(
+                    SubagentProfile(
+                        id = cursor.getString(0),
+                        name = cursor.getString(1),
+                        description = cursor.getString(2),
+                        systemPrompt = cursor.getString(3),
+                        providerId = cursor.getString(4),
+                        model = cursor.getString(5),
+                        enabled = cursor.getInt(7) != 0,
+                        reasoningEffort = cursor.getString(6)?.let { value ->
+                            ReasoningEffort.entries.firstOrNull { it.apiValue == value }
+                        },
+                        mode = cursor.getString(8)?.let { value -> AgentMode.entries.firstOrNull { it.apiValue == value } },
+                    ),
+                )
+            }
+        }
+        result
+    }
+
+    fun saveSubagentProfile(profile: SubagentProfile): SubagentProfile = synchronized(lock) {
+        val normalized = normalizeSubagentProfile(profile)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val existing = db.query(
+                "subagent_profiles",
+                arrayOf("id", "name"),
+                null,
+                null,
+                null,
+                null,
+                null,
+            ).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) add(cursor.getString(0) to cursor.getString(1))
+                }
+            }
+            if (existing.any { (id, name) ->
+                    id != normalized.id && name.equals(normalized.name, ignoreCase = true)
+                }
+            ) {
+                throw IllegalArgumentException("Subagent name already exists")
+            }
+            val isNew = existing.none { it.first == normalized.id }
+            if (isNew && existing.size >= SubagentLimits.MAX_PROFILES) {
+                throw IllegalArgumentException("Too many subagents")
+            }
+            val now = System.currentTimeMillis()
+            val createdAt = if (isNew) {
+                now
+            } else {
+                db.rawQuery(
+                    "SELECT created_at FROM subagent_profiles WHERE id = ?",
+                    arrayOf(normalized.id),
+                ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else now }
+            }
+            db.insertWithOnConflict(
+                "subagent_profiles",
+                null,
+                ContentValues().apply {
+                    put("id", normalized.id)
+                    put("name", normalized.name)
+                    put("description", normalized.description)
+                    put("system_prompt", normalized.systemPrompt)
+                    put("provider_id", normalized.providerId)
+                    put("model", normalized.model)
+                    put("reasoning_effort", normalized.reasoningEffort?.apiValue)
+                    put("enabled", if (normalized.enabled) 1 else 0)
+                    put("agent_mode", normalized.mode?.apiValue)
+                    put("created_at", createdAt)
+                    put("updated_at", now)
+                },
+                SQLiteDatabase.CONFLICT_REPLACE,
+            )
+            db.setTransactionSuccessful()
+            normalized
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun setSubagentEnabled(id: String, enabled: Boolean) = synchronized(lock) {
+        val values = ContentValues().apply {
+            put("enabled", if (enabled) 1 else 0)
+            put("updated_at", System.currentTimeMillis())
+        }
+        check(writableDatabase.update("subagent_profiles", values, "id = ?", arrayOf(id)) == 1)
+    }
+
+    fun deleteSubagentProfile(id: String): Boolean = synchronized(lock) {
+        writableDatabase.delete("subagent_profiles", "id = ?", arrayOf(id)) > 0
+    }
+
+    private fun normalizeSubagentProfile(profile: SubagentProfile): SubagentProfile {
+        val name = profile.name.trim()
+        val description = profile.description.trim()
+        val prompt = profile.systemPrompt.trim()
+        val providerId = profile.providerId.trim()
+        val model = profile.model.trim()
+        require(profile.id.isNotBlank()) { "Subagent id is required" }
+        require(name.isNotEmpty()) { "Subagent name is required" }
+        require(name.length <= SubagentLimits.MAX_NAME_LENGTH) { "Subagent name is too long" }
+        require(!name.equals(com.muzhou.droidagent.agent.BuiltInSubagents.general.name, ignoreCase = true)) {
+            "Subagent name is reserved"
+        }
+        require(description.isNotEmpty()) { "Subagent description is required" }
+        require(description.length <= SubagentLimits.MAX_DESCRIPTION_LENGTH) { "Subagent description is too long" }
+        require(prompt.length <= SubagentLimits.MAX_PROMPT_LENGTH) { "Subagent prompt is too long" }
+        return profile.copy(
+            name = name,
+            description = description,
+            systemPrompt = prompt,
+            providerId = providerId,
+            model = model,
+        )
+    }
+
     companion object {
         private const val DB_NAME = "droidagent.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 8
     }
 }

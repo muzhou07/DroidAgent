@@ -128,7 +128,7 @@ class AgentLoop(
             val roundStart = System.currentTimeMillis()
             try {
                 client.streamChat(
-                    config = settings.llmConfig(),
+                    config = settings.requestConfig(),
                     messages = requestMessages,
                     tools = toolDefinitions,
                 ) { event ->
@@ -281,6 +281,7 @@ class AgentLoop(
         history: MutableList<ChatMessage>,
     ) {
         val toolMessage = ChatMessage.tool(call.id, call.function.name, result.content, result.isError)
+            .copy(subagentRun = result.subagentRun)
         synchronized(historyLock) { history.add(toolMessage) }
         withContext(NonCancellable) {
             onMessage(CommittedMessage("msg_" + UUID.randomUUID().toString().take(8), toolMessage))
@@ -291,6 +292,7 @@ class AgentLoop(
                 output = result.content,
                 isError = result.isError,
                 summary = result.summary,
+                subagentRun = result.subagentRun,
             ),
         )
     }
@@ -381,7 +383,7 @@ class AgentLoop(
         }
         val summary = try {
             client.complete(
-                config = settingsProvider().llmConfig(),
+                config = settingsProvider().requestConfig(),
                 messages = listOf(
                     ChatMessage.system("You are a conversation summarizer. Output only the summary body."),
                     ChatMessage.user(PromptBuilder.compactionPrompt(transcript)),

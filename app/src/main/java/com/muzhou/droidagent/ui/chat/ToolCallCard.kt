@@ -52,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -68,8 +69,20 @@ private val PRETTY_JSON = Json { prettyPrint = true }
 @Composable
 fun ToolCallCard(call: UiToolCall) {
     val colors = DsTheme.colors
-    var expanded by rememberSaveable(call.id) { mutableStateOf(call.status == ToolStatus.ERROR) }
-    val subtitle = toolSubtitle(call)
+    val isSubagent = call.name == "task"
+    var expanded by rememberSaveable(call.id) {
+        mutableStateOf(!isSubagent && call.status == ToolStatus.ERROR)
+    }
+    val subagentRun = call.subagentRun
+    val subtitle = if (subagentRun != null && !expanded) {
+        listOfNotNull(
+            subagentRun.mode.label,
+            subagentRun.reasoningEffort?.label,
+            subagentRun.modelLabel.substringAfterLast(" / "),
+        ).joinToString(" · ")
+    } else {
+        toolSubtitle(call)
+    }
     val icon = toolIcon(call.name)
     val borderColor = when (call.status) {
         ToolStatus.ERROR -> colors.danger.copy(alpha = 0.45f)
@@ -133,6 +146,38 @@ fun ToolCallCard(call: UiToolCall) {
                     .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (subagentRun != null) {
+                    Column {
+                        Text(
+                            text = stringResource(R.string.chat_subagent_model, subagentRun.modelLabel),
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = colors.textSecondary,
+                        )
+                        val details = listOfNotNull(
+                            subagentRun.reasoningEffort?.let {
+                                stringResource(R.string.chat_subagent_effort, it.label)
+                            },
+                            stringResource(R.string.chat_subagent_mode, subagentRun.mode.label),
+                            subagentRun.totalTokens.takeIf { it > 0 }?.let {
+                                pluralStringResource(R.plurals.chat_subagent_tokens, it, it)
+                            },
+                        )
+                        Text(
+                            text = details.joinToString(" · "),
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = colors.textSecondary,
+                        )
+                    }
+                } else if (isSubagent && !call.summary.isNullOrBlank()) {
+                    Text(
+                        text = call.summary,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = if (call.status == ToolStatus.ERROR) colors.danger else colors.textSecondary,
+                    )
+                }
                 val prettyArgs = remember(call.arguments) { prettyJson(call.arguments) }
                 if (prettyArgs.isNotBlank()) {
                     Label(stringResource(R.string.chat_tool_arguments))
@@ -284,7 +329,14 @@ private fun toolSubtitle(call: UiToolCall): String {
         "grep" -> value("pattern")?.let { "pattern: $it" }.orEmpty()
         "web_fetch" -> value("url").orEmpty()
         "web_search" -> value("query").orEmpty()
-        "task" -> value("description").orEmpty()
+        "task" -> {
+            val agent = value("subagent") ?: if (call.subagentRun != null) {
+                stringResource(R.string.subagent_general)
+            } else {
+                null
+            }
+            listOfNotNull(agent, value("description")).joinToString(" · ")
+        }
         "job_output", "job_kill" -> value("id")?.let { "job: $it" }.orEmpty()
         else -> (args["path"] as? JsonPrimitive)?.contentOrNull
             ?: (args["command"] as? JsonPrimitive)?.contentOrNull

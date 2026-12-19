@@ -17,6 +17,7 @@ sealed interface AgentEvent {
         val output: String,
         val isError: Boolean,
         val summary: String?,
+        val subagentRun: SubagentRunInfo? = null,
     ) : AgentEvent
     data class TodoUpdated(val items: List<TodoItem>) : AgentEvent
     data class UsageUpdated(

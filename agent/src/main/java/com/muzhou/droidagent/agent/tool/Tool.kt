@@ -1,8 +1,11 @@
 package com.muzhou.droidagent.agent.tool
 
 import com.muzhou.droidagent.agent.AgentEvent
+import com.muzhou.droidagent.agent.AgentMode
 import com.muzhou.droidagent.agent.AgentSessionContext
 import com.muzhou.droidagent.agent.AgentSettings
+import com.muzhou.droidagent.agent.ReasoningEffort
+import com.muzhou.droidagent.agent.SubagentRunInfo
 import com.muzhou.droidagent.agent.mcp.McpManager
 import com.muzhou.droidagent.agent.shell.ShellExecutor
 import com.muzhou.droidagent.agent.shell.ShellJobManager
@@ -22,6 +25,7 @@ data class ToolResult(
     val content: String,
     val isError: Boolean = false,
     val summary: String? = null,
+    val subagentRun: SubagentRunInfo? = null,
 )
 
 data class ApprovalPreview(
@@ -44,9 +48,24 @@ fun interface ApprovalHandler {
 }
 
 data class SubAgentRequest(
+    val target: String? = null,
     val description: String,
     val prompt: String,
     val depth: Int,
+    val reasoningEffort: ReasoningEffort? = null,
+    val generalModel: String? = null,
+    val mode: AgentMode? = null,
+)
+
+data class SubagentTarget(
+    val name: String,
+    val description: String,
+)
+
+data class SubAgentResult(
+    val content: String,
+    val runInfo: SubagentRunInfo,
+    val isError: Boolean = false,
 )
 
 class ToolContext(
@@ -60,7 +79,7 @@ class ToolContext(
     val mcp: McpManager?,
     val approval: ApprovalHandler,
     val events: (AgentEvent) -> Unit,
-    val subAgentRunner: (suspend (SubAgentRequest) -> String)? = null,
+    val subAgentRunner: (suspend (SubAgentRequest) -> SubAgentResult)? = null,
 )
 
 interface AgentTool {

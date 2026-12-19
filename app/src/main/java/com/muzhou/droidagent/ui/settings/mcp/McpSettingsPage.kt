@@ -3,6 +3,7 @@ package com.muzhou.droidagent.ui.settings.mcp
 import com.muzhou.droidagent.R
 import com.muzhou.droidagent.agent.mcp.McpServerConfig
 import com.muzhou.droidagent.agent.mcp.McpServerState
+import com.muzhou.droidagent.ui.components.MiuixDeleteDialog
 import com.muzhou.droidagent.ui.components.MiuixWindowDialog
 import com.muzhou.droidagent.ui.safeBottomPadding
 import com.muzhou.droidagent.ui.theme.DsTheme
@@ -273,20 +274,10 @@ internal fun McpDeleteDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    val colors = DsTheme.colors
-    MiuixWindowDialog(
+    MiuixDeleteDialog(
         title = stringResource(R.string.delete_mcp_title),
-        confirmText = stringResource(R.string.action_delete),
-        confirmDanger = true,
-        onConfirm = onConfirm,
-        dismissText = stringResource(R.string.action_cancel),
+        message = stringResource(R.string.delete_mcp_message, server.name),
         onDismissRequest = onDismiss,
-    ) {
-        Text(
-            stringResource(R.string.delete_mcp_message, server.name),
-            fontSize = 13.sp,
-            lineHeight = 19.sp,
-            color = colors.textSecondary,
-        )
-    }
+        onConfirm = onConfirm,
+    )
 }

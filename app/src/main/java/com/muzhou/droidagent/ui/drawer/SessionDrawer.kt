@@ -1,5 +1,7 @@
 package com.muzhou.droidagent.ui.drawer
 
+import com.muzhou.droidagent.ui.workspace.WorkspaceDeleteDialog
+
 import com.muzhou.droidagent.agent.workspace.Workspace
 import com.muzhou.droidagent.data.Session
 import com.muzhou.droidagent.data.isDefaultSessionTitle
@@ -8,6 +10,7 @@ import com.muzhou.droidagent.ui.chat.ChatUiState
 import com.muzhou.droidagent.ui.components.CircleBackButton
 import com.muzhou.droidagent.ui.components.MiuixDropdownMenu
 import com.muzhou.droidagent.ui.components.MiuixTextField
+import com.muzhou.droidagent.ui.components.MiuixDeleteDialog
 import com.muzhou.droidagent.ui.components.MiuixWindowDialog
 import com.muzhou.droidagent.ui.components.MiuixMenuItem
 import com.muzhou.droidagent.ui.components.MiuixMenuPlacement
@@ -99,6 +102,7 @@ fun SessionDrawer(
     onSelectSession: (String) -> Unit,
     onRenameSession: (String, String) -> Unit,
     onDeleteSession: (String) -> Unit,
+    onDeleteWorkspace: (String) -> Unit,
     onManageWorkspaces: () -> Unit,
     onOpenSearch: () -> Unit,
     onExitSearch: () -> Unit,
@@ -109,6 +113,7 @@ fun SessionDrawer(
     val minWidthPx = with(LocalDensity.current) { 304.dp.roundToPx() }
     var renameTarget by remember { mutableStateOf<Session?>(null) }
     var deleteTarget by remember { mutableStateOf<Session?>(null) }
+    var workspaceToDelete by remember { mutableStateOf<Workspace?>(null) }
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
 
     LaunchedEffect(state.workspace?.id) {
@@ -216,6 +221,9 @@ fun SessionDrawer(
                                 workspace = group.workspace,
                                 active = group.workspace.id == state.workspace?.id,
                                 expanded = expanded[group.workspace.id] ?: true,
+                                onDelete = if (group.workspace.id == "default") null else ({
+                                    workspaceToDelete = group.workspace
+                                }),
                                 onNewSession = {
                                     onNewSessionInWorkspace(group.workspace.id)
                                     onClose()
@@ -304,24 +312,27 @@ fun SessionDrawer(
     }
 
     deleteTarget?.let { target ->
-        MiuixWindowDialog(
+        MiuixDeleteDialog(
             title = stringResource(R.string.drawer_delete_title),
-            confirmText = stringResource(R.string.action_delete),
-            confirmDanger = true,
+            message = stringResource(R.string.drawer_delete_message, target.title),
+            onDismissRequest = { deleteTarget = null },
             onConfirm = {
                 onDeleteSession(target.id)
                 deleteTarget = null
             },
-            dismissText = stringResource(R.string.action_cancel),
-            onDismissRequest = { deleteTarget = null },
-        ) {
-            Text(
-                stringResource(R.string.drawer_delete_message, target.title),
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-                color = colors.textSecondary,
-            )
-        }
+        )
+    }
+
+    workspaceToDelete?.let { workspace ->
+        WorkspaceDeleteDialog(
+            workspace = workspace,
+            onDismissRequest = { workspaceToDelete = null },
+            onConfirm = {
+                workspaceToDelete = null
+                onDeleteWorkspace(workspace.id)
+                onClose()
+            },
+        )
     }
 }
 
@@ -426,6 +437,7 @@ private fun WorkspaceRow(
     workspace: Workspace,
     active: Boolean,
     expanded: Boolean,
+    onDelete: (() -> Unit)?,
     onNewSession: () -> Unit,
     onToggle: () -> Unit,
 ) {
@@ -457,6 +469,16 @@ private fun WorkspaceRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        if (onDelete != null) {
+            IconButton(onClick = onDelete, modifier = Modifier.size(24.dp)) {
+                Icon(
+                    Icons.Outlined.Delete,
+                    contentDescription = stringResource(R.string.ws_delete),
+                    tint = colors.textTertiary,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
         IconButton(onClick = onNewSession, modifier = Modifier.size(24.dp)) {
             Icon(
                 Icons.Outlined.Add,

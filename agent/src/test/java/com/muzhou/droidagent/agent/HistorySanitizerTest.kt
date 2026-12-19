@@ -56,21 +56,24 @@ class HistorySanitizerTest {
     }
 
     @Test
-    fun requestModeClearsReasoningAndErrorFlag() {
+    fun requestModeClearsReasoningAndLocalToolMetadata() {
+        val subagentRun = SubagentRunInfo("General", "Main / test-model", ReasoningEffort.LOW, AgentMode.PLAN)
         val messages = listOf(
             ChatMessage.user("go"),
             ChatMessage.assistant("text", reasoning = "secret", toolCalls = listOf(call("1"))),
-            ChatMessage.tool("1", "read_file", "out", isError = true),
+            ChatMessage.tool("1", "task", "out", isError = true).copy(subagentRun = subagentRun),
         )
 
         val request = HistorySanitizer.forRequest(messages)
 
         assertNull(request[1].reasoningContent)
         assertNull(request[2].isError)
+        assertNull(request[2].subagentRun)
 
         val history = HistorySanitizer.sanitize(messages)
         assertEquals("secret", history[1].reasoningContent)
         assertEquals(true, history[2].isError)
+        assertEquals(subagentRun, history[2].subagentRun)
     }
 
     @Test

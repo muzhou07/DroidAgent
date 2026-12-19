@@ -2,6 +2,7 @@ package com.muzhou.droidagent.ui.chat
 
 import com.muzhou.droidagent.agent.TodoItem
 import com.muzhou.droidagent.agent.AgentEvent
+import com.muzhou.droidagent.agent.SubagentRunInfo
 import com.muzhou.droidagent.agent.llm.Usage
 import com.muzhou.droidagent.agent.mcp.McpServerState
 import com.muzhou.droidagent.agent.tool.ApprovalRequest
@@ -19,6 +20,7 @@ data class UiToolCall(
     val output: String = "",
     val status: ToolStatus = ToolStatus.WAITING,
     val summary: String? = null,
+    val subagentRun: SubagentRunInfo? = null,
 )
 
 sealed interface ChatItem {

@@ -51,7 +51,7 @@ object HistorySanitizer {
                     if (id == null || pending.remove(id) == null) continue
                     if (forRequest) {
                         val text = message.plainText()
-                        val clean = message.copy(isError = null)
+                        val clean = message.copy(isError = null, subagentRun = null)
                         output.add(
                             if (text.isBlank()) {
                                 clean.copyWithContent("(empty tool result)")

@@ -135,12 +135,39 @@ class AgentLoopTest {
         assertFalse("残缺 toolCalls 不应被提交", harness.committed.any { !it.message.toolCalls.isNullOrEmpty() })
     }
 
+    @Test
+    fun usesResolvedSubagentModelConfigForRequests() = runBlocking {
+        val runtime = SubagentRuntime(
+            definition = SubagentDefinition("sub_review", "Reviewer", "Review code"),
+            llmConfig = LlmConfig(
+                baseUrl = "https://review.example/v1",
+                apiKey = "sub-key",
+                model = "review-model",
+                reasoningEffort = null,
+            ),
+            modelLabel = "Review / review-model",
+            mode = AgentMode.ACTION,
+        )
+        val harness = harness(
+            responses = listOf(listOf(LlmEvent.Content("reviewed"), LlmEvent.Finished("stop"))),
+            settingsOverride = AgentSettings(maxIterations = 4, subagentRuntime = runtime),
+        )
+
+        harness.loop.run(mutableListOf(ChatMessage.user("review this")))
+
+        val config = harness.client.configs.single()
+        assertEquals("review-model", config.model)
+        assertEquals("https://review.example/v1", config.baseUrl)
+        assertTrue(config.reasoningEffort == null)
+    }
+
     private fun harness(
         responses: List<List<LlmEvent>>,
         mutating: Boolean = false,
         permissionMode: PermissionMode = PermissionMode.AUTO,
         approval: ApprovalHandler = ApprovalHandler { ApprovalDecision.ALLOW_ONCE },
         failFirst: Boolean = false,
+        settingsOverride: AgentSettings? = null,
     ): Harness {
         val client = FakeClient(responses.toMutableList(), failFirst)
         val echo = EchoTool(mutating)
@@ -158,7 +185,7 @@ class AgentLoopTest {
             shell = null,
             jobs = null,
             web = WebTools(),
-            settings = AgentSettings(permissionMode = permissionMode, maxIterations = 4),
+            settings = settingsOverride ?: AgentSettings(permissionMode = permissionMode, maxIterations = 4),
             session = AgentSessionContext("s"),
             mcp = null,
             approval = approval,
@@ -194,6 +221,7 @@ class AgentLoopTest {
         private val failFirst: Boolean = false,
     ) : LlmClient {
         val requests = mutableListOf<List<ChatMessage>>()
+        val configs = mutableListOf<LlmConfig>()
 
         override suspend fun streamChat(
             config: LlmConfig,
@@ -202,6 +230,7 @@ class AgentLoopTest {
             onEvent: suspend (LlmEvent) -> Unit,
         ) {
             requests += messages
+            configs += config
             if (failFirst && requests.size == 1) {
                 onEvent(LlmEvent.ToolDelta(0, "call_1", "echo", "{\"text\":\"pi"))
                 throw IllegalStateException("connection reset")

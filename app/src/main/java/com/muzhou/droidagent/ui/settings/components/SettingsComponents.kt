@@ -4,6 +4,14 @@ import com.muzhou.droidagent.ui.components.CircleBackButton
 import com.muzhou.droidagent.ui.components.MiuixTextField
 import com.muzhou.droidagent.ui.safeTopPadding
 import com.muzhou.droidagent.ui.theme.DsTheme
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -36,7 +44,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-internal fun SettingsTopBar(title: String, onBack: () -> Unit) {
+internal fun SettingsTopBar(
+    title: String,
+    onBack: () -> Unit,
+    action: (@Composable () -> Unit)? = null,
+) {
     val colors = DsTheme.colors
     Box(
         modifier = Modifier
@@ -55,6 +67,9 @@ internal fun SettingsTopBar(title: String, onBack: () -> Unit) {
             color = colors.textPrimary,
             modifier = Modifier.align(Alignment.Center),
         )
+        if (action != null) {
+            Box(Modifier.align(Alignment.CenterEnd)) { action() }
+        }
     }
 }
 
@@ -81,6 +96,25 @@ internal fun SettingsGroup(
             .padding(padding),
         content = content,
     )
+}
+
+/** Keep the divider, controls and hint together as the switch expands or collapses its details. */
+@Composable
+internal fun ColumnScope.AnimatedSettingsDetails(
+    visible: Boolean,
+    label: String,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically(tween(260), expandFrom = Alignment.Top) +
+            slideInVertically(tween(260)) { -it / 3 } + fadeIn(tween(200)),
+        exit = shrinkVertically(tween(220), shrinkTowards = Alignment.Top) +
+            slideOutVertically(tween(220)) { -it / 3 } + fadeOut(tween(160)),
+        label = label,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), content = content)
+    }
 }
 
 @Composable

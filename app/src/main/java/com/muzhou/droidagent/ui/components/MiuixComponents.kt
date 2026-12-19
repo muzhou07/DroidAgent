@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -83,12 +84,37 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.window.PopupPositionProvider
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
+import com.muzhou.droidagent.R
 import com.muzhou.droidagent.ui.safeBottomPadding
 
 enum class MiuixMenuPlacement {
     ABOVE_END,
     BELOW_END,
     BELOW_START,
+}
+
+@Composable
+internal fun MiuixDeleteDialog(
+    title: String,
+    message: String,
+    onDismissRequest: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    MiuixWindowDialog(
+        title = title,
+        confirmText = stringResource(R.string.action_delete),
+        dismissText = stringResource(R.string.action_cancel),
+        confirmDanger = true,
+        onDismissRequest = onDismissRequest,
+        onConfirm = onConfirm,
+    ) {
+        Text(
+            text = message,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            color = DsTheme.colors.textSecondary,
+        )
+    }
 }
 
 @Composable
@@ -101,6 +127,7 @@ fun MiuixWindowDialog(
     dismissText: String? = null,
     confirmEnabled: Boolean = true,
     confirmDanger: Boolean = false,
+    onDismissButton: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = DsTheme.colors
@@ -182,7 +209,7 @@ fun MiuixWindowDialog(
                             ) {
                                 if (dismissText != null) {
                                     Button(
-                                        onClick = { dismiss() },
+                                        onClick = onDismissButton ?: { dismiss() },
                                         modifier = Modifier.weight(1f),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = colors.card,

@@ -65,15 +65,26 @@ fun ModelPickerDialog(
     activeModel: String,
     onSelect: (providerId: String, model: String) -> Unit,
     onDismissRequest: () -> Unit,
+    allowInherit: Boolean = false,
+    inheritSelected: Boolean = false,
+    onSelectInherit: (() -> Unit)? = null,
+    chooseSelected: Boolean = false,
+    onSelectChoose: (() -> Unit)? = null,
 ) {
     val colors = DsTheme.colors
     var selectedProviderId by remember { mutableStateOf(activeProviderId) }
     var selectedModel by remember { mutableStateOf(activeModel) }
+    var selectedInherit by remember { mutableStateOf(allowInherit && inheritSelected) }
+    var selectedChoose by remember { mutableStateOf(chooseSelected) }
     MiuixWindowDialog(
         title = stringResource(R.string.model_picker_title),
         confirmText = stringResource(R.string.action_done),
         onConfirm = {
-            if (selectedProviderId.isNotBlank() && selectedModel.isNotBlank()) {
+            if (selectedChoose) {
+                onSelectChoose?.invoke()
+            } else if (selectedInherit) {
+                onSelectInherit?.invoke()
+            } else if (selectedProviderId.isNotBlank() && selectedModel.isNotBlank()) {
                 onSelect(selectedProviderId, selectedModel)
             }
             onDismissRequest()
@@ -81,6 +92,18 @@ fun ModelPickerDialog(
         dismissText = null,
         onDismissRequest = onDismissRequest,
     ) {
+        if (allowInherit && onSelectInherit != null) {
+            ModelModeRow(stringResource(R.string.subagent_model_follow_main), selectedInherit) {
+                selectedInherit = true
+                selectedChoose = false
+            }
+        }
+        if (onSelectChoose != null) {
+            ModelModeRow(stringResource(R.string.subagent_model_choose), selectedChoose) {
+                selectedInherit = false
+                selectedChoose = true
+            }
+        }
         if (providers.isEmpty()) {
             Text(
                 stringResource(R.string.model_unavailable),
@@ -105,11 +128,13 @@ fun ModelPickerDialog(
                 )
             }
             provider.models.forEach { model ->
-                val selected = provider.id == selectedProviderId && model == selectedModel
+                val selected = !selectedInherit && !selectedChoose && provider.id == selectedProviderId && model == selectedModel
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
+                            selectedInherit = false
+                            selectedChoose = false
                             selectedProviderId = provider.id
                             selectedModel = model
                         }
@@ -134,6 +159,20 @@ fun ModelPickerDialog(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ModelModeRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = DsTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 2.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, fontSize = 13.5.sp, color = colors.textPrimary, modifier = Modifier.weight(1f))
+        if (selected) {
+            Icon(Icons.Outlined.Check, contentDescription = null, tint = colors.brand, modifier = Modifier.size(17.dp))
         }
     }
 }

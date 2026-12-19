@@ -6,6 +6,7 @@ import com.muzhou.droidagent.agent.mcp.McpServerConfig
 import com.muzhou.droidagent.agent.mcp.McpToolProxy
 import com.muzhou.droidagent.data.AppLocale
 import com.muzhou.droidagent.data.AppSettings
+import com.muzhou.droidagent.data.SubagentProfile
 import com.muzhou.droidagent.data.activeModelName
 import com.muzhou.droidagent.data.UpdateChecker
 import com.muzhou.droidagent.data.UpdateInfo
@@ -37,6 +38,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import com.muzhou.droidagent.ui.components.MiuixWindowDialog
+import com.muzhou.droidagent.ui.settings.agent.subagentValidationError
+import java.util.UUID
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,6 +68,9 @@ import com.muzhou.droidagent.ui.settings.tools.ToolTopBar
 import com.muzhou.droidagent.ui.settings.home.SettingsHome
 import com.muzhou.droidagent.ui.settings.model.ModelSettingsPage
 import com.muzhou.droidagent.ui.settings.agent.PermissionSettingsPage
+import com.muzhou.droidagent.ui.settings.agent.SubagentDeleteDialog
+import com.muzhou.droidagent.ui.settings.agent.SubagentEditorPage
+import com.muzhou.droidagent.ui.settings.agent.SubagentSettingsPage
 import com.muzhou.droidagent.ui.settings.tools.ToolSettingsPage
 import com.muzhou.droidagent.ui.settings.mcp.McpSettingsPage
 import com.muzhou.droidagent.ui.settings.mcp.McpEditDialog
@@ -87,12 +95,19 @@ fun SettingsScreen(
     val saveError by viewModel.saveError.collectAsStateWithLifecycle()
     val secretsUnavailable by viewModel.secretsUnavailable.collectAsStateWithLifecycle()
     val servers by viewModel.mcpServers.collectAsStateWithLifecycle()
+    val subagentProfiles by viewModel.subagentProfiles.collectAsStateWithLifecycle()
     val mcpStates by viewModel.mcpStates.collectAsStateWithLifecycle()
     var page by rememberSaveable { mutableStateOf(startPage) }
     var draft by remember { mutableStateOf(persisted) }
     var initialized by remember { mutableStateOf(false) }
     var advanced by remember { mutableStateOf(false) }
     var editingServer by remember { mutableStateOf<McpServerConfig?>(null) }
+    var originalProfile by rememberSaveable { mutableStateOf<SubagentProfile?>(null) }
+    var profileDraft by rememberSaveable { mutableStateOf<SubagentProfile?>(null) }
+    var showExitPrompt by rememberSaveable { mutableStateOf(false) }
+    var validateProfile by rememberSaveable { mutableStateOf(false) }
+    var savingProfile by remember { mutableStateOf(false) }
+    var subagentToDelete by remember { mutableStateOf<SubagentProfile?>(null) }
     var addServer by remember { mutableStateOf(false) }
     var showLicense by remember { mutableStateOf(false) }
     var checkingUpdate by remember { mutableStateOf(false) }
@@ -144,15 +159,56 @@ fun SettingsScreen(
         return
     }
 
+    val profileError = profileDraft?.let { subagentValidationError(it, subagentProfiles, draft) }
+
+    fun openEditor(profile: SubagentProfile?) {
+        originalProfile = profile
+        profileDraft = profile ?: SubagentProfile("sub_" + UUID.randomUUID(), "", "")
+        validateProfile = false
+        page = SettingsPage.SUBAGENT_EDITOR
+    }
+
+    fun closeEditor() {
+        showExitPrompt = false
+        page = SettingsPage.SUBAGENTS
+    }
+
+    fun saveProfile() {
+        val profile = profileDraft ?: return
+        if (savingProfile) return
+        showExitPrompt = false
+        validateProfile = true
+        if (profileError != null) return
+        savingProfile = true
+        scope.launch {
+            try {
+                if (viewModel.saveSubagent(profile)) closeEditor()
+            } finally {
+                savingProfile = false
+            }
+        }
+    }
+
     fun goBack() {
+        if (page == SettingsPage.SUBAGENT_EDITOR) {
+            if (savingProfile) return
+            val profile = profileDraft
+            if (profile != null && profile != (originalProfile ?: SubagentProfile(profile.id, "", ""))) {
+                showExitPrompt = true
+            } else {
+                closeEditor()
+            }
+            return
+        }
         // 返回前立即落盘，避免用户在 300ms 防抖窗口内离开导致修改丢失。
         viewModel.saveSettings(draft, immediate = true)
-        if (page == startPage && startPage != SettingsPage.HOME) {
-            onBack()
-        } else if (page == SettingsPage.HOME) {
-            onBack()
-        } else {
-            page = SettingsPage.HOME
+        when {
+            page == SettingsPage.SUBAGENTS -> {
+                if (startPage == SettingsPage.SUBAGENTS) onBack() else page = SettingsPage.PERMISSION
+            }
+            page == SettingsPage.HOME -> onBack()
+            page == startPage && startPage != SettingsPage.HOME -> onBack()
+            else -> page = SettingsPage.HOME
         }
     }
     BackHandler { goBack() }
@@ -184,6 +240,14 @@ fun SettingsScreen(
     }
 
     val pageBackground = colors.page
+    val topBarTitle = when (page) {
+        SettingsPage.SUBAGENTS -> stringResource(R.string.nav_subagents)
+        SettingsPage.SUBAGENT_EDITOR -> stringResource(
+            if (originalProfile == null) R.string.subagent_new_title else R.string.subagent_edit_title,
+        )
+        else -> stringResource(page.titleRes)
+    }
+    val subagentSummary = stringResource(R.string.subagent_summary, subagentProfiles.size)
 
     Box(
         modifier = Modifier
@@ -206,9 +270,15 @@ fun SettingsScreen(
                 )
             } else {
                 SettingsTopBar(
-                    title = if (page == SettingsPage.HOME) stringResource(R.string.settings_title)
-                    else stringResource(page.titleRes),
+                    title = topBarTitle,
                     onBack = { goBack() },
+                    action = if (page == SettingsPage.SUBAGENT_EDITOR) {
+                        {
+                            TextButton(onClick = { saveProfile() }, enabled = !savingProfile) {
+                                Text(stringResource(R.string.action_save), color = colors.brand)
+                            }
+                        }
+                    } else null,
                 )
             }
             if (secretsUnavailable) {
@@ -287,7 +357,26 @@ fun SettingsScreen(
                                 }
                             }
                         },
+                        subagentSummary = subagentSummary,
+                        onOpenSubagents = { page = SettingsPage.SUBAGENTS },
                     )
+                    SettingsPage.SUBAGENTS -> SubagentSettingsPage(
+                        profiles = subagentProfiles,
+                        settings = draft,
+                        onGeneralChange = { draft = draft.copy(generalSubagent = it) },
+                        onAdd = { openEditor(null) },
+                        onEdit = { openEditor(it) },
+                        onDelete = { profile -> subagentToDelete = profile },
+                        onToggle = viewModel::setSubagentEnabled,
+                    )
+                    SettingsPage.SUBAGENT_EDITOR -> profileDraft?.let { profile ->
+                        SubagentEditorPage(
+                            draft = profile,
+                            settings = draft,
+                            error = if (validateProfile) profileError else null,
+                            onChange = { if (!savingProfile) profileDraft = it },
+                        )
+                    }
                     SettingsPage.TOOLS -> ToolSettingsPage(
                         disabledTools = draft.disabledTools,
                         mcpStates = mcpStates,
@@ -371,6 +460,36 @@ fun SettingsScreen(
         )
     }
 
+    if (showExitPrompt) {
+        MiuixWindowDialog(
+            title = stringResource(R.string.subagent_unsaved_title),
+            confirmText = stringResource(R.string.subagent_discard),
+            confirmDanger = true,
+            onConfirm = { closeEditor() },
+            dismissText = stringResource(R.string.action_save),
+            onDismissButton = { saveProfile() },
+            onDismissRequest = { showExitPrompt = false },
+        ) {
+            Text(
+                stringResource(R.string.subagent_unsaved_message),
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                color = colors.textSecondary,
+            )
+        }
+    }
+
+    subagentToDelete?.let { profile ->
+        SubagentDeleteDialog(
+            profile = profile,
+            onDismiss = { subagentToDelete = null },
+            onConfirm = {
+                viewModel.deleteSubagent(profile.id)
+                subagentToDelete = null
+            },
+        )
+    }
+
     if (showLicense) {
         LicenseDialog(onDismiss = { showLicense = false })
     }
@@ -391,6 +510,8 @@ internal enum class SettingsPage(@StringRes val titleRes: Int) {
     HOME(R.string.settings_title),
     MODEL(R.string.nav_model),
     PERMISSION(R.string.nav_agent),
+    SUBAGENTS(R.string.nav_subagents),
+    SUBAGENT_EDITOR(R.string.subagent_edit_title),
     TOOLS(R.string.nav_tools),
     MCP(R.string.nav_mcp),
     APPEARANCE(R.string.nav_appearance),
@@ -401,6 +522,7 @@ internal enum class SettingsPage(@StringRes val titleRes: Int) {
 private fun parseSettingsPage(raw: String?): SettingsPage = when (raw?.lowercase()) {
     "model" -> SettingsPage.MODEL
     "permission" -> SettingsPage.PERMISSION
+    "subagents" -> SettingsPage.SUBAGENTS
     "tools" -> SettingsPage.TOOLS
     "mcp" -> SettingsPage.MCP
     "appearance" -> SettingsPage.APPEARANCE

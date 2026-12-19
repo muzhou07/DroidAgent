@@ -1,5 +1,7 @@
 package com.muzhou.droidagent.agent.llm
 
+import com.muzhou.droidagent.agent.SubagentRunInfo
+
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
@@ -36,6 +38,8 @@ data class ChatMessage(
     val name: String? = null,
     /** 仅用于本地持久化与 UI 状态，发送请求前会被清空。 */
     @SerialName("is_error") val isError: Boolean? = null,
+    /** 本地卡片数据，由历史清洗在发送模型请求前移除。 */
+    @SerialName("subagent_run") val subagentRun: SubagentRunInfo? = null,
 ) {
     fun plainText(): String = when (val value = content) {
         null, is JsonNull -> ""

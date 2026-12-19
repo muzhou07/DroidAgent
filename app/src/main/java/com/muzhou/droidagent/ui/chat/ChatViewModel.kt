@@ -192,10 +192,12 @@ class ChatViewModel(
         viewModelScope.launch {
             val contextStats = withContext(Dispatchers.IO) {
                 runCatching {
+                    val settings = container.settings.settings.value
                     container.runner.estimateContext(
                         sessionId = session.id,
                         workspace = workspace,
-                        settings = container.settings.settings.value,
+                        settings = settings,
+                        subagentProfiles = if (settings.customSubagentsEnabled) db.listSubagentProfiles() else emptyList(),
                         history = prepared.first.toList(),
                     )
                 }.getOrNull()
@@ -392,10 +394,14 @@ class ChatViewModel(
             }
         }
         try {
+            val subagentProfiles = if (settings.customSubagentsEnabled) {
+                withContext(Dispatchers.IO) { db.listSubagentProfiles() }
+            } else emptyList()
             container.runner.run(
                 sessionId = session.id,
                 workspace = workspace,
                 settings = settings,
+                subagentProfiles = subagentProfiles,
                 history = history,
                 approval = approvalHandler,
                 onEvent = { event -> handleEvent(event) },
@@ -532,26 +538,39 @@ class ChatViewModel(
 
     fun deleteWorkspace(workspaceId: String) {
         if (workspaceId == "default") return
-        if (_state.value.isRunning) return
-        if (_state.value.sessions.any { it.workspaceId == workspaceId }) {
-            _state.update { it.copy(error = stringsContext.getString(R.string.vm_ws_has_sessions)) }
-            return
-        }
-        val workspace = _state.value.workspaces.firstOrNull { it.id == workspaceId }
+        _state.update { it.copy(error = null) }
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { db.deleteWorkspace(workspaceId) }
-            val uri = workspace?.uri
-            if (workspace?.kind == WorkspaceKind.SAF && !uri.isNullOrBlank()) {
-                runCatching {
-                    container.context.contentResolver.releasePersistableUriPermission(
-                        Uri.parse(uri),
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                    )
+            sessionMutex.withLock {
+                if (_state.value.isRunning) {
+                    _state.update { it.copy(error = stringsContext.getString(R.string.vm_stop_first)) }
+                    return@withLock
                 }
+                val workspace = _state.value.workspaces.firstOrNull { it.id == workspaceId } ?: return@withLock
+                val workspaces = try {
+                    withContext(Dispatchers.IO) {
+                        if (db.deleteWorkspace(workspaceId)) db.listWorkspaces() else null
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    _state.update { it.copy(error = stringsContext.getString(R.string.vm_delete_ws_failed)) }
+                    return@withLock
+                }
+                if (workspaces == null) {
+                    _state.update { it.copy(error = stringsContext.getString(R.string.vm_ws_has_sessions)) }
+                    return@withLock
+                }
+                val uri = workspace.uri
+                if (workspace.kind == WorkspaceKind.SAF && !uri.isNullOrBlank() && workspaces.none { it.uri == uri }) {
+                    runCatching {
+                        container.context.contentResolver.releasePersistableUriPermission(
+                            Uri.parse(uri),
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                        )
+                    }
+                }
+                _state.update { it.copy(workspaces = workspaces, error = null) }
             }
-            val workspaces = withContext(Dispatchers.IO) { db.listWorkspaces() }
-            _state.update { it.copy(workspaces = workspaces) }
-            refreshSessions()
         }
     }
 
@@ -786,6 +805,7 @@ class ChatViewModel(
                         calls[location.second] = call.copy(
                             output = output,
                             status = if (message.isError == true) ToolStatus.ERROR else ToolStatus.DONE,
+                            subagentRun = message.subagentRun,
                         )
                         items[location.first] = assistant.copy(toolCalls = calls)
                     }
@@ -829,12 +849,21 @@ class ChatViewModel(
 
     private fun ensureCommittedItem(committed: CommittedMessage) {
         if (committed.message.role != "assistant") return
+        // The committed message already includes every delta, including any waiting for the next UI flush.
+        synchronized(streamLock) {
+            pendingText.remove(committed.id)
+            pendingReasoning.remove(committed.id)
+        }
+        val text = committed.message.plainText()
+        val reasoning = committed.message.reasoningContent.orEmpty()
         _state.update { st ->
             val index = st.items.indexOfFirst { it is ChatItem.Assistant && it.key == committed.id }
             if (index >= 0) {
                 val item = st.items[index] as ChatItem.Assistant
                 val items = st.items.toMutableList()
                 items[index] = item.copy(
+                    text = text,
+                    reasoning = reasoning,
                     usage = committed.usage ?: item.usage,
                     elapsedMs = committed.elapsedMs.takeIf { it > 0 } ?: item.elapsedMs,
                     firstTokenMs = committed.firstTokenMs.takeIf { it > 0 } ?: item.firstTokenMs,
@@ -844,8 +873,8 @@ class ChatViewModel(
                 st.copy(
                     items = st.items + ChatItem.Assistant(
                         key = committed.id,
-                        text = committed.message.plainText(),
-                        reasoning = committed.message.reasoningContent.orEmpty(),
+                        text = text,
+                        reasoning = reasoning,
                         streaming = st.isRunning,
                         usage = committed.usage,
                         elapsedMs = committed.elapsedMs,
@@ -876,6 +905,7 @@ class ChatViewModel(
                         output = event.output,
                         status = if (event.isError) ToolStatus.ERROR else ToolStatus.DONE,
                         summary = event.summary,
+                        subagentRun = event.subagentRun,
                     )
                 }
             }

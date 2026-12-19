@@ -10,12 +10,9 @@ import com.muzhou.droidagent.ui.safeTopPadding
 import com.muzhou.droidagent.ui.settings.ToolCatalog
 import com.muzhou.droidagent.ui.theme.DsTheme
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -67,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.muzhou.droidagent.ui.settings.components.AnimatedSettingsDetails
 import com.muzhou.droidagent.ui.settings.components.SectionLabel
 import com.muzhou.droidagent.ui.settings.components.SettingsGroup
 
@@ -229,10 +227,12 @@ internal fun ToolSettingsPage(
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 6.dp),
         ) {
-            ToolHintHost(
-                visible = showHint && !searchOpen,
-                onDismiss = onDismissHint,
-            )
+            AnimatedSettingsDetails(visible = showHint && !searchOpen, label = "toolHint") {
+                ToolHintBanner(
+                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                    onDismiss = onDismissHint,
+                )
+            }
             var hasResult = false
             ToolCatalog.groups.forEach { group ->
                 val tools = group.tools.filter {
@@ -294,23 +294,6 @@ internal fun ToolSettingsPage(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun ToolHintHost(
-    visible: Boolean,
-    onDismiss: () -> Unit,
-) {
-    AnimatedVisibility(
-        visible = visible,
-        enter = expandVertically(tween(260), expandFrom = Alignment.Top) + fadeIn(tween(200)),
-        exit = shrinkVertically(tween(220), shrinkTowards = Alignment.Top) + fadeOut(tween(160)),
-    ) {
-        ToolHintBanner(
-            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
-            onDismiss = onDismiss,
-        )
     }
 }
 

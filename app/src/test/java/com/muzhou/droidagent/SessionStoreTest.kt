@@ -2,6 +2,9 @@ package com.muzhou.droidagent
 
 import android.app.Application
 import android.content.Context
+import com.muzhou.droidagent.agent.AgentMode
+import com.muzhou.droidagent.agent.ReasoningEffort
+import com.muzhou.droidagent.agent.SubagentRunInfo
 import com.muzhou.droidagent.agent.llm.ChatMessage
 import com.muzhou.droidagent.agent.mcp.McpServerConfig
 import com.muzhou.droidagent.data.AndroidSecretCipher
@@ -9,6 +12,8 @@ import com.muzhou.droidagent.data.SecretCipher
 import com.muzhou.droidagent.data.SecretCrypto
 import com.muzhou.droidagent.data.SecretCryptoException
 import com.muzhou.droidagent.data.SessionStore
+import com.muzhou.droidagent.data.SubagentProfile
+import com.muzhou.droidagent.data.workspace.WorkspaceFactory
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -73,6 +78,33 @@ class SessionStoreTest {
     }
 
     @Test
+    fun workspaceDeletionPreservesFilesAndRefusesWorkspacesWithSessions() {
+        val workspace = WorkspaceFactory.createLocalWorkspace(context, "Delete test")
+        store.saveWorkspace(workspace)
+        val file = java.io.File(requireNotNull(workspace.path), "keep.txt").apply { writeText("keep") }
+        val session = store.createSession("Keep session", workspace.id)
+
+        assertFalse(store.deleteWorkspace("default"))
+        assertFalse(store.deleteWorkspace(workspace.id))
+        assertEquals(workspace.id, store.getSession(session.id)?.workspaceId)
+
+        store.deleteSession(session.id)
+        assertTrue(store.deleteWorkspace(workspace.id))
+        assertFalse(store.listWorkspaces().any { it.id == workspace.id })
+        assertEquals("keep", file.readText())
+    }
+
+    @Test
+    fun subagentCardMetadataSurvivesStorage() {
+        val workspace = store.ensureDefaultWorkspace()
+        val session = store.createSession("Delegation test", workspace.id)
+        val runInfo = SubagentRunInfo("General", "Provider / model", ReasoningEffort.NONE, AgentMode.PLAN, 24)
+        store.appendMessage(session.id, ChatMessage.tool("call_1", "task", "done").copy(subagentRun = runInfo))
+
+        assertEquals(runInfo, store.listMessages(session.id).single().message.subagentRun)
+    }
+
+    @Test
     fun messagesKeepOrderAndSearchFindsContent() {
         val workspace = store.ensureDefaultWorkspace()
         val session = store.createSession("Kotlin", workspace.id)
@@ -134,6 +166,161 @@ class SessionStoreTest {
     }
 
     @Test
+    fun subagentProfilesPersistAndKeepNamesUnique() {
+        val saved = store.saveSubagentProfile(
+            SubagentProfile(
+                id = "sub_review",
+                name = " 代码审查 ",
+                description = " 检查回归和安全问题 ",
+                systemPrompt = " 只报告可以复现的问题。 ",
+                providerId = "provider_b",
+                model = "review-model",
+            ),
+        )
+        assertEquals("代码审查", saved.name)
+        assertEquals("检查回归和安全问题", saved.description)
+        assertEquals("只报告可以复现的问题。", saved.systemPrompt)
+        assertEquals(listOf(saved), store.listSubagentProfiles())
+
+        var duplicateRejected = false
+        try {
+            store.saveSubagentProfile(saved.copy(id = "sub_other", name = "代码审查"))
+        } catch (_: IllegalArgumentException) {
+            duplicateRejected = true
+        }
+        assertTrue("同名子代理应被拒绝", duplicateRejected)
+
+        val updated = store.saveSubagentProfile(saved.copy(model = "review-model-2"))
+        assertEquals("review-model-2", store.listSubagentProfiles().single().model)
+        assertTrue(store.deleteSubagentProfile(updated.id))
+        assertTrue(store.listSubagentProfiles().isEmpty())
+    }
+
+    @Test
+    fun reservedGeneralNameCannotBeSaved() {
+        var rejected = false
+        try {
+            store.saveSubagentProfile(
+                SubagentProfile(
+                    id = "sub_general",
+                    name = "General",
+                    description = "Custom override",
+                ),
+            )
+        } catch (_: IllegalArgumentException) {
+            rejected = true
+        }
+        assertTrue(rejected)
+    }
+
+    @Test
+    fun upgradesVersion6AndPersistsIndependentSwitches() {
+        store.writableDatabase.apply {
+            execSQL("DROP TABLE subagent_profiles")
+            execSQL(
+                """CREATE TABLE subagent_profiles (
+                    id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
+                    system_prompt TEXT NOT NULL, provider_id TEXT NOT NULL, model TEXT NOT NULL,
+                    reasoning_effort TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)""",
+            )
+            execSQL("INSERT INTO subagent_profiles VALUES ('old','Review','Checks code','Be concise','p','m','low',1,1)")
+            version = 6
+        }
+        store.close()
+        store = SessionStore(context)
+        val first = SubagentProfile("old", "Review", "Checks code", "Be concise", "p", "m", ReasoningEffort.LOW)
+        assertEquals(first, store.listSubagentProfiles().single())
+        val second = store.saveSubagentProfile(SubagentProfile("second", "Summarize", "Summarizes text"))
+        store.setSubagentEnabled(first.id, false)
+        store.close()
+        store = SessionStore(context)
+        val disabled = first.copy(enabled = false)
+        assertEquals(listOf(disabled, second), store.listSubagentProfiles())
+        val edited = disabled.copy(description = "Checks Kotlin")
+        store.saveSubagentProfile(edited)
+        assertEquals(edited, store.listSubagentProfiles().first())
+        store.setSubagentEnabled(first.id, true)
+        assertEquals(listOf(edited.copy(enabled = true), second), store.listSubagentProfiles())
+    }
+
+    @Test
+    fun upgradesVersion5ProfilesWithAutomaticEffortAndPersistsOverrides() {
+        val original = SubagentProfile("old", "Review", "Checks code", "Be concise", "provider", "model")
+        store.writableDatabase.apply {
+            execSQL("DROP TABLE subagent_profiles")
+            execSQL(
+                """CREATE TABLE subagent_profiles (
+                    id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
+                    system_prompt TEXT NOT NULL, provider_id TEXT NOT NULL, model TEXT NOT NULL,
+                    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)""",
+            )
+            execSQL("INSERT INTO subagent_profiles VALUES ('old','Review','Checks code','Be concise','provider','model',1,1)")
+            version = 5
+        }
+        store.close()
+        store = SessionStore(context)
+        assertEquals(original, store.listSubagentProfiles().single())
+        for (effort in ReasoningEffort.entries + listOf(null)) {
+            val edited = original.copy(reasoningEffort = effort)
+            store.saveSubagentProfile(edited)
+            assertEquals(edited, store.listSubagentProfiles().single())
+        }
+    }
+
+    @Test
+    fun upgradesVersion7ProfilesAndPersistsModeChoices() {
+        val original = SubagentProfile("old", "Review", "Checks code", reasoningEffort = ReasoningEffort.LOW, enabled = false)
+        store.writableDatabase.apply {
+            execSQL("DROP TABLE subagent_profiles")
+            execSQL(
+                """CREATE TABLE subagent_profiles (
+                    id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
+                    system_prompt TEXT NOT NULL, provider_id TEXT NOT NULL, model TEXT NOT NULL,
+                    reasoning_effort TEXT, enabled INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)""",
+            )
+            execSQL("INSERT INTO subagent_profiles VALUES ('old','Review','Checks code','','','','low',0,1,1)")
+            version = 7
+        }
+        store.close()
+        store = SessionStore(context)
+        assertEquals(original, store.listSubagentProfiles().single())
+        for (mode in AgentMode.entries + listOf(null)) {
+            val edited = original.copy(mode = mode)
+            store.saveSubagentProfile(edited)
+            store.close()
+            store = SessionStore(context)
+            assertEquals(edited, store.listSubagentProfiles().single())
+        }
+    }
+
+    @Test
+    fun upgradesVersion4WithoutChangingExistingData() {
+        val workspace = store.ensureDefaultWorkspace()
+        val session = store.createSession("Existing", workspace.id)
+        store.appendMessage(session.id, ChatMessage.user("migration-marker"))
+        val server = McpServerConfig(
+            id = "old", name = "Old", url = "https://example.com/mcp",
+            headers = mapOf("Authorization" to "test-value"),
+        )
+        store.saveMcpServer(server)
+        // v4 has the same schema except for the profiles table and its index.
+        store.writableDatabase.apply {
+            execSQL("DROP TABLE subagent_profiles")
+            version = 4
+        }
+        store.close()
+        store = SessionStore(context)
+        assertTrue(store.listSubagentProfiles().isEmpty())
+        assertEquals(8, store.readableDatabase.version)
+        assertEquals(workspace.id, store.ensureDefaultWorkspace().id)
+        assertEquals(session.id, store.listSessions().single().id)
+        assertEquals(1, store.listMessages(session.id).size)
+        assertEquals(1, store.searchSessions("migration-marker").size)
+        assertEquals(server.headers, store.listMcpServers().single().headers)
+    }
+
+    @Test
     fun upgradesVersion3AndBackfillsSearchText() {
         store.close()
         context.deleteDatabase("droidagent.db")
@@ -171,5 +358,6 @@ class SessionStoreTest {
         val hit = store.searchSessions("关键词").single()
         assertTrue("升级后应能搜索旧消息：${hit.snippet}", hit.snippet?.contains("关键词") == true)
         assertEquals(1, store.listMessages("s1").size)
+        assertTrue("升级后应创建子代理配置表", store.listSubagentProfiles().isEmpty())
     }
 }
